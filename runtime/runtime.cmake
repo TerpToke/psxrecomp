@@ -596,6 +596,14 @@ set(PSXRECOMP_RUNTIME_SOURCES
     # (sljit Tier-2 in-process JIT backend removed 2026-07-15 — was disabled by
     # default since 2026-06-25; gaps fall to the interpreter, gcc/tcc unaffected.)
 )
+# Hybrid-graphics PCs: export the NVIDIA/AMD "use the dedicated GPU" hints
+# from the game exe (see psx_gpu_preference.c).
+option(PSX_PREFER_DEDICATED_GPU
+    "Ask NVIDIA Optimus / AMD switchable graphics for the dedicated GPU (Windows)" ON)
+if(WIN32 AND PSX_PREFER_DEDICATED_GPU)
+    list(APPEND PSXRECOMP_RUNTIME_SOURCES
+        ${PSXRECOMP_ROOT}/runtime/src/psx_gpu_preference.c)
+endif()
 # TCP `disasm` command only (debug_server.c); development-only even when the
 # production TCP listener is opted in.
 if(PSX_DEBUG_TOOLS)
