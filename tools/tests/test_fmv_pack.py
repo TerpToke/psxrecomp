@@ -166,6 +166,19 @@ def main():
             px = b"".join(raw_rows[y * (W * 3 + 1) + 1:(y + 1) * (W * 3 + 1)] for y in range(H))
             mean, want = sum(px) / len(px), max(0, min(255, 128 + SHADES[i] / 4))
             assert len(px) == W * H * 3 and abs(mean - want) < 4, (p.name, mean, want)
+        # An upscaled pack: the same index as the test pack, with the given files.
+        code, text = run("export", "--disc", tmp / "d.cue", "--out", tmp / "up", "--all")
+        assert code == 0, text
+        (tmp / "up/ONE/000002.png").rename(tmp / "up/ONE/000002.jpg")
+        args = ("pack", "--disc", tmp / "d.cue", "--frames", tmp / "up", "--all", "--out")
+        code, text = run(*args, tmp / "hd")
+        assert code == 0, text
+        assert (tmp / "hd/ONE/index.bin").read_bytes() == (tmp / "pack/ONE/index.bin").read_bytes()
+        assert ((tmp / "hd/ONE/frames/000002.jpg").read_bytes() == (tmp / "up/ONE/000002.jpg").read_bytes())
+        assert len(list((tmp / "hd/TWO/frames").iterdir())) == len(kept)
+        (tmp / "up/ONE/000001.png").unlink()
+        code, text = run(*args, tmp / "hd2")
+        assert code == 1 and "000001" in text and not (tmp / "hd2/liste.txt").exists(), text
     print("PASS psxrecomp-fmv")
 
 

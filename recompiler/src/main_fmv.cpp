@@ -7,6 +7,10 @@
  *       Clean frames as <dir>/NAME/NNNNNN.png, numbered as a pack numbers them:
  *       the source for upscaling. They are decoded in 24 bits, which keeps
  *       color steps a 15-bit game rounds away.
+ *   psxrecomp-fmv pack --disc <cue|bin|chd> --frames <dir> --out <dir>
+ *                      (--movie NAME ... | --all) [--display WxH]
+ *       A pack from upscaled frames: <frames>/NAME/NNNNNN.jpg (or .png), one for
+ *       every frame `export` wrote. Refuses a movie with any frame missing.
  *   psxrecomp-fmv test-pack --disc <cue|bin|chd> --out <dir>
  *                           (--movie NAME ... | --all) [--display WxH]
  *       A pack whose "HD" frames are the disc's own, enlarged twice and stamped
@@ -205,6 +209,8 @@ int usage() {
     std::printf("psxrecomp-fmv list --disc <cue|bin|chd>\n"
                 "psxrecomp-fmv export --disc <cue|bin|chd> --out <dir> (--movie NAME ... | --all)\n"
                 "                     [--every N]\n"
+                "psxrecomp-fmv pack --disc <cue|bin|chd> --frames <dir> --out <dir> (--movie NAME ... | --all)\n"
+                "                   [--display WxH]\n"
                 "psxrecomp-fmv test-pack --disc <cue|bin|chd> --out <dir> (--movie NAME ... | --all)\n"
                 "                        [--display WxH]\n");
     return 2;
@@ -283,8 +289,10 @@ int export_frames(PS1::ISOReader& disc, const std::vector<Pick>& picks, const fs
     return 0;
 }
 
-int test_pack(PS1::ISOReader& disc, const std::vector<Pick>& picks, const fs::path& root,
-              uint32_t disp_w, uint32_t disp_h) {
+/* With `frames`, the pack shows those upscaled files; without, the disc's own
+ * frames, enlarged and stamped. */
+int make_pack(PS1::ISOReader& disc, const std::vector<Pick>& picks, const fs::path& root,
+              const fs::path& frames, uint32_t disp_w, uint32_t disp_h) {
     std::string names;
     std::error_code ec;
     for (const auto& [movie, number, name] : picks) {
@@ -305,6 +313,17 @@ int test_pack(PS1::ISOReader& disc, const std::vector<Pick>& picks, const fs::pa
             sigs.resize(at + kSigW * kSigH);
             fmv_hd_signature(px.data(), static_cast<int>(m.w), 0, 0, static_cast<int>(m.w),
                              static_cast<int>(m.h), kSigW, kSigH, 0, &sigs[at]);
+            if (!frames.empty()) {
+                char stem[16];
+                std::snprintf(stem, sizeof stem, "%06zu", lbas.size());
+                fs::path from = frames / name / (std::string(stem) + ".jpg");
+                if (!fs::exists(from)) from.replace_extension(".png");
+                std::error_code copy_error;
+                if (!fs::copy_file(from, dir / "frames" / from.filename(), copy_error))
+                    error = "cannot copy " + from.string() + ": " + copy_error.message();
+                lbas.push_back(static_cast<int32_t>(f.lba));
+                return;
+            }
             const int w = static_cast<int>(m.w) * 2, h = static_cast<int>(m.h) * 2;
             rgb.resize(static_cast<size_t>(w) * h * 3);
             for (int y = 0; y < h; ++y)
@@ -343,7 +362,7 @@ int test_pack(PS1::ISOReader& disc, const std::vector<Pick>& picks, const fs::pa
 int main(int argc, char** argv) {
     if (argc < 2) return usage();
     const std::string command = argv[1];
-    std::string disc_path, out;
+    std::string disc_path, out, frames;
     std::vector<std::string> wanted;
     bool all = false;
     uint32_t disp_w = 0, disp_h = 0, every = 1;
@@ -354,6 +373,7 @@ int main(int argc, char** argv) {
         const std::string v = argv[++i];
         if (a == "--disc") disc_path = v;
         else if (a == "--out") out = v;
+        else if (a == "--frames") frames = v;
         else if (a == "--movie") wanted.push_back(upper(v));
         else if (a == "--every") {
             if (std::sscanf(v.c_str(), "%u", &every) != 1 || !every) return usage();
@@ -369,9 +389,10 @@ int main(int argc, char** argv) {
     if (movies.empty()) return fail("no streamed movies on this disc");
     psx_str_mdec_setup();
     if (command == "list") return list(disc, movies);
-    if ((command != "test-pack" && command != "export") || out.empty() || all != wanted.empty()) return usage();
+    if ((command != "test-pack" && command != "export" && command != "pack") ||
+        (command == "pack") == frames.empty() || out.empty() || all != wanted.empty()) return usage();
     std::vector<Pick> picks;
     if (const int failed = pick(movies, wanted, all, out, picks)) return failed;
     return command == "export" ? export_frames(disc, picks, out, every)
-                               : test_pack(disc, picks, out, disp_w, disp_h);
+                               : make_pack(disc, picks, out, frames, disp_w, disp_h);
 }
