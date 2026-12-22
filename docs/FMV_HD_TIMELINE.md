@@ -43,6 +43,8 @@ There is no limit on the number of movies in a pack.
   writes a pack whose frames are the disc's own, enlarged and stamped with
   `movie:frame`. Point `PSX_FMV_HD_DIR` at it to see each replacement land on its
   own picture. TCP `fmv_hd` reports `last_best_dist` 0 for an exact match.
+- `tools/fmv_hd_probe.py --pack <dir>` watches a running game over TCP and
+  reports how every replaced frame landed.
 
 A pack holds pictures from the disc. It stays on the player's computer and is
 never committed or shipped.
