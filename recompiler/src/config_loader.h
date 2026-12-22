@@ -934,6 +934,11 @@ struct RuntimeConfig {
     // to compensate a title's own internal stick deadzone. Absent => 0.
     bool                  has_anti_deadzone = false;
     int                   anti_deadzone     = 0;
+    // start_analog: power a live DualShock on with its Analog mode already
+    // enabled, as if the player had pressed the Analog button. For titles that
+    // read the sticks but never select analog mode themselves. The Analog
+    // button and the game's own mode commands keep working. Default false.
+    bool                  start_analog      = false;
 
 };
 

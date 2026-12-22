@@ -193,6 +193,9 @@ int sio_toggle_pad_mode(int slot);
 /* Boot/device replacement: digital-start DualShock, unlocked, neutral inputs.
  * The caller owns the port's connection and peripheral selection. */
 void sio_reset_dualshock(int slot);
+/* The same power-on, with Analog mode already enabled when `analog` is set.
+ * The mode stays unlocked, so the Analog button and the game can change it. */
+void sio_power_on_dualshock(int slot, int analog);
 
 /* Connect / disconnect a logical pad (0 .. PSX_MAX_PLAYERS-1). By default no
  * pads are connected during initial BIOS boot. */

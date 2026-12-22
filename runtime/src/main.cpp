@@ -528,6 +528,9 @@ static int g_offline_pad_count = 2;
  * DualShock-on-tap hack from settings.toml / Lobby Settings / match_caps. */
 static int g_force_digital_pads = 0;
 static bool g_controller_mode_locked = false;
+/* [controller] start_analog (game.toml): a live DualShock powers on in analog
+ * mode. The Analog button and the game's own mode commands still change it. */
+static bool g_controller_start_analog = false;
 /* Offline seat ceiling from game.toml players, optionally capped at 2 when
  * the launcher Multitap toggle is off (3+ player titles). Netplay ignores
  * this and arms multitap whenever session slot_count > 2. */
@@ -6823,7 +6826,9 @@ static int assert_sio_pad_profile(int s, bool dev_here) {
     const PlayerInput& p = g_players[s];
     const int mode = effective_player_mode_for_sio(p, s);
     const ModControllerPresentationPolicy& policy = g_mod_controller_policy[s];
-    const int boot_mode = live_pad_mode(s) ? (int)PSXRecompV4::PAD_MODE_DIGITAL
+    const int boot_mode = live_pad_mode(s)
+        ? (int)(g_controller_start_analog ? PSXRecompV4::PAD_MODE_ANALOG
+                                          : PSXRecompV4::PAD_MODE_DIGITAL)
         : (policy.callback ? policy.initial_mode : mode);
     sio_set_port_device(s, p.kind == 3 ? SIO_DEVICE_MOUSE :
                            p.kind == 4 ? SIO_DEVICE_GUNCON : SIO_DEVICE_PAD);
@@ -6903,7 +6908,7 @@ static void refresh_player_devices(void) {
             continue;
         presented[s] = { p.kind, device, p.instance, automatic };
         const int boot_mode = assert_sio_pad_profile(s, false);
-        if (automatic) { sio_reset_dualshock(s); continue; }
+        if (automatic) { sio_power_on_dualshock(s, g_controller_start_analog); continue; }
         const int boot_type = pad_type_boot_for_slot(s, p, boot_mode);
         if (boot_type == SIO_PAD_DUALSHOCK || boot_type == SIO_PAD_JOGCON)
             sio_set_pad_config_capable(s, 1);
@@ -21047,6 +21052,7 @@ int main(int argc, char** argv) {
             for (int i = 0; i < PSX_MAX_PLAYERS; ++i)
                 ctrl_locked_mode[i] = player_mode[i];
             ctrl_lock_mode    = gc.runtime.controller_lock_mode;
+            g_controller_start_analog = gc.runtime.start_analog;
             ctrl_lock_device  = gc.runtime.controller_lock_device;
             if (gc.runtime.has_deadzone) {
                 resolved_deadzone = gc.runtime.deadzone;
@@ -23293,7 +23299,7 @@ session_reboot:
              * keyboard / any plugged-in controller can drive port 1 standalone. */
             const bool dev_p1 = (dev_any_input_enabled() && s == 0);
             const int mode = assert_sio_pad_profile(s, dev_p1);
-            if (live_pad_mode(s)) sio_reset_dualshock(s);
+            if (live_pad_mode(s)) sio_power_on_dualshock(s, g_controller_start_analog);
             else sio_set_pad_type(s, pad_type_boot_for_slot(s,g_players[s],mode), 0x80, 0x80, 0x80, 0x80);
         }
     }
