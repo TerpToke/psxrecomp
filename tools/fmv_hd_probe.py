@@ -6,7 +6,7 @@
 Polls TCP `fmv_hd` and prints one summary per movie: which pack frames were on
 screen, how close their pictures matched (0 is exact), whether playback ever went
 back a frame, and how many frames ahead of the picture the disc was reading.
-Needs a build with the debug server.
+Needs a build with the debug server, started with PSX_DEBUG_SERVER=1.
 """
 import argparse
 import bisect
@@ -29,6 +29,16 @@ def load(pack):
     return movies
 
 
+def ask(host, port, number):
+    """One `fmv_hd` reply. The debug server closes the connection after each."""
+    with socket.create_connection((host, port), timeout=10) as sock:
+        sock.sendall((json.dumps({"id": number, "cmd": "fmv_hd"}) + "\n").encode())
+        line = sock.makefile("r", encoding="utf-8").readline()
+    if not line:
+        raise ConnectionError("no reply")
+    return json.loads(line)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pack", type=Path, required=True)
@@ -37,20 +47,11 @@ def main():
     ap.add_argument("--seconds", type=float, default=60)
     args = ap.parse_args()
     movies = load(args.pack)
-    sock = socket.create_connection((args.host, args.port), timeout=10)
-    lines = sock.makefile("r", encoding="utf-8")
     end, state, polls = time.time() + args.seconds, {}, 0
     try:
         while time.time() < end:
             polls += 1
-            sock.sendall((json.dumps({"id": polls, "cmd": "fmv_hd"}) + "\n").encode())
-            while True:
-                line = lines.readline()
-                if not line:
-                    raise ConnectionError
-                state = json.loads(line)
-                if state.get("id") == polls:
-                    break
+            state = ask(args.host, args.port, polls)
             m = next((m for m in movies if m["lo"] <= state["stream_lba"] <= m["hi"]), None)
             if m and state["cur_src"] < 0:
                 m["unmatched"] += 1
@@ -65,8 +66,8 @@ def main():
                 m["worst"] = max(m["worst"], state["last_best_dist"])
                 m["ahead"].append(bisect.bisect_right(m["lbas"], state["delivered_lba"]) - 1 - src)
             time.sleep(0.008)
-    except (ConnectionError, OSError):
-        print("the game closed the connection")
+    except OSError as error:
+        print(f"stopped: {error}")
     print(f"{polls} polls; totals: " + json.dumps({k: state.get(k) for k in
           ("enabled", "movies", "queries", "hd_frames", "misses")}))
     for m in movies:

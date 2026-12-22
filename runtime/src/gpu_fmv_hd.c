@@ -362,6 +362,27 @@ static Slot *slot_for(int movie, int frame, int request) {
     return s;
 }
 
+/* A pack movie is streaming but none of its frames is on screen yet: have the
+ * ones about to appear decoded, so the movie does not open on native pictures. */
+static void preload(const FmvHdTimeline *t) {
+    for (int m = 0; m < s_nmovies; ++m) {
+        const Movie *mv = &s_movies[m];
+        if (!mv->bound_stream || t->stream_lba < mv->h.stream_lba_lo ||
+            t->stream_lba > mv->h.stream_lba_hi) continue;
+        int f = 0;
+        const int frames = (int)mv->h.frames, sub = (int)mv->h.sub;
+        if (t->delivered_lba <= mv->h.stream_lba_hi)
+            while (f + 1 < frames && mv->frame_lbas[f + 1] <= t->delivered_lba) ++f;
+        f = f > FMV_LOCAL_BACK ? f - FMV_LOCAL_BACK : 0;
+        SDL_LockMutex(s_mutex);
+        for (int hd = f * sub; hd < (f + 2 * FMV_LOCAL_BACK) * sub && hd < frames * sub &&
+                               hd < f * sub + FMV_RING / 2; ++hd)
+            slot_for(m, hd, 1);
+        SDL_UnlockMutex(s_mutex);
+        return;
+    }
+}
+
 static unsigned s_dbg_best = ~0u;
 static int s_dbg_src_w, s_dbg_src_h, s_dbg_frame = -1;
 
@@ -443,7 +464,7 @@ static int lookup(const uint32_t *bgra, int src_w, int src_h, int content_w, int
             }
         }
     }
-    if (best_m < 0) { ++s_misses; reset_tracking(); return 0; }
+    if (best_m < 0) { ++s_misses; reset_tracking(); preload(&timeline); return 0; }
 
     const uint64_t now = timeline.cycle;
     if (best_m != s_cur_movie || best_f != s_cur_src || new_decode) {

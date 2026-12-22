@@ -205,7 +205,13 @@ int main() {
         };
         check(gpu_fmv_hd_stream_known(1000*movie),"every movie of a large pack is loaded");
         check(!gpu_fmv_hd_stream_known(999999),"a stream outside the pack is not a movie");
+        paint(0,31);
+        FmvHdImage first{};
+        const auto look=[&]{return gpu_fmv_hd_lookup_vram(vram.data(),owned.data(),0,0,16,16,t,&first);};
+        check(!look(),"a picture that is not in the movie stays the game's own");
+        SDL_Delay(300);
         paint(0,shades[0]);
+        check(look() && first.rgba[0]==0,"the first frame was decoded before it appeared");
         check(shown(0,0)==0,"15-bit display shows its first HD frame");
         /* The stream runs three frames ahead of the picture throughout. */
         for(int f=1;f<count;++f) {
