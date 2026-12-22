@@ -1337,6 +1337,8 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
             rt.anti_deadzone = static_cast<int>(n);
             rt.has_anti_deadzone = true;
         }
+        if (ct.contains("start_analog"))
+            rt.start_analog = toml::find<bool>(ct, "start_analog");
     }
 
     return rt;

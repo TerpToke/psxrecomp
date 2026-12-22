@@ -228,6 +228,28 @@ int main(void) {
     poll_bytes(b);
     EXPECT("replacement.negcon.to.dualshock", 0x73, b[1]);
 
+    /* A title that starts in analog: analog from the first poll, and both the
+     * Analog button and the game's own mode command still change it. */
+    fresh();
+    sio_power_on_dualshock(0, 1);
+    poll_bytes(b);
+    EXPECT("start.analog.first.poll", 0x73, b[1]);
+    EXPECT("start.analog.unlocked", 0, sio_get_pad_mode_locked(0));
+    EXPECT("start.analog.press", 1, sio_toggle_pad_mode(0));
+    poll_bytes(b);
+    EXPECT("start.analog.to.digital", 0x41, b[1]);
+    EXPECT("start.analog.press.back", 1, sio_toggle_pad_mode(0));
+    poll_bytes(b);
+    EXPECT("start.analog.back", 0x73, b[1]);
+    command(0x43, 1, 0);
+    command(0x44, 0, 2);
+    command(0x43, 0, 0);
+    poll_bytes(b);
+    EXPECT("start.analog.game.digital", 0x41, b[1]);
+    sio_power_on_dualshock(0, 0);
+    poll_bytes(b);
+    EXPECT("start.digital.default", 0x41, b[1]);
+
     /* A DualShock pad through the shared apply produces exactly the bytes of
      * the pre-NeGcon path (state + sticks + request). */
     PsxNetPad ds = { 0xFFBEu, 0x10, 0x20, 0x30, 0x40, SIO_PAD_DUALSHOCK, 1 };

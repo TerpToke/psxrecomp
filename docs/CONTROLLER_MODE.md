@@ -5,6 +5,11 @@ analog mode through its controller commands. Press **F3** to toggle the Analog
 button during play; supported gamepads can use their **Misc1** button. A game
 that locks the mode prevents a manual toggle and displays a message.
 
+A title that reads the sticks but never enables analog mode itself can set
+`start_analog = true` under `[controller]` in its `game.toml`. Its DualShock then
+powers on in analog mode, as if the Analog button had been pressed. F3, Misc1 and
+the game's own mode commands still switch it. The default is `false`.
+
 The left stick supplies D-pad directions while the controller is digital.
 In analog mode, the sticks supply axes and the physical D-pad remains separate.
 Startup Analog/D-Pad preferences no longer force the live mode in ordinary

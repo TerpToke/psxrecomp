@@ -1337,6 +1337,12 @@ void sio_reset_dualshock(int slot) {
     sio_set_pad_type(slot, SIO_PAD_DIGITAL, 0x80, 0x80, 0x80, 0x80);
 }
 
+void sio_power_on_dualshock(int slot, int analog) {
+    sio_reset_dualshock(slot);
+    if (analog)
+        sio_set_pad_type(slot, SIO_PAD_DUALSHOCK, 0x80, 0x80, 0x80, 0x80);
+}
+
 /* Per-frame stick update (does not touch the reported pad type). */
 void sio_set_pad_sticks(int slot, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) {
     if (slot < 0 || slot >= PSX_MAX_PLAYERS) return;
