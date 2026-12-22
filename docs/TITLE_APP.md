@@ -19,6 +19,17 @@ python psxrecomp/tools/title.py build --project-root . --mode release --disc ORI
 preparation and AOT pipeline. Inputs are read only. Generated game code lives in
 `build/generated/game`, emitters in the shared engine's `recompiler/build`, and app objects in
 `build/<mode>`. The compiler, CMake and Ninja must be installed.
+
+`add` attaches psxrecomp and recomp-ui from the account and branch of the engine
+clone it runs from, so a fork's titles start on the fork. `--source
+https://github.com/NAME` and `--branch NAME` choose others and must exist in both
+repositories. It prints what it attached. An engine clone at a detached commit
+has no branch to follow; the new title then tracks each default branch.
+
+On Windows, `tools/setup_title.ps1` wraps `add`, `build` and packaging for any
+title: it finds the toolchain and BIOS, remembers the disc per project outside
+the repository, and refuses to commit disc data, builds or saves.
+
 New titles also receive the release data, version, player instructions and
 desktop metadata needed by the same packager. No executable helper is copied.
 
