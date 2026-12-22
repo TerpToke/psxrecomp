@@ -34,6 +34,11 @@ void gl_renderer_set_hd_texture_mode(int enabled);
 void gl_renderer_clear_hd_texture_cache(void);
 /* Drain the presenter before reading its HD movie diagnostics. */
 int gl_renderer_fmv_hd_debug_json(char *out, size_t capacity);
+/* Emulation thread, right before gl_renderer_present_vram: what identifies the
+ * movie frame on a 15-bit display (gpu_fmv_hd). Covers that one present. */
+void gl_renderer_note_vram_movie(uint64_t guest_cycle, uint64_t guest_frame, uint64_t guest_epoch,
+                                 uint64_t stream_generation, int stream_lba, int delivered_lba,
+                                 int disp_x, int disp_y);
 /* Only on the renderer thread, before the immediately following HD draw. */
 int gl_renderer_hd_texture_cached(uint64_t key, uint64_t generation,
                                  uint32_t* width, uint32_t* height);

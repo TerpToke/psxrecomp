@@ -7,6 +7,7 @@
  * Playback uses the guest cycle captured with each scanout, never host time.
  */
 #include "gpu_fmv_hd.h"
+#include "fmv_hd_signature.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +28,7 @@ extern SDL_Thread *fmv_hd_test_start_thread(SDL_ThreadFunction, void *);
 #define realloc fmv_hd_test_realloc
 #endif
 
-#define FMV_MAX_MOVIES   16
+#define FMV_MOVIES_GROW  16     /* the movie list grows by this many; no fixed limit */
 #define FMV_RING         32
 #define FMV_WORKERS      6
 #define FMV_FILE_MAX     (64u * 1024u * 1024u)
@@ -35,6 +36,7 @@ extern SDL_Thread *fmv_hd_test_start_thread(SDL_ThreadFunction, void *);
 #define FMV_GUEST_HZ     33868800ull
 #define FMV_LOCAL_BACK   3
 #define FMV_LOCAL_AHEAD  16
+#define FMV_DIST_ONE     4096u  /* distance() of one luminance step per cell */
 #define FMV_ACCEPT_LOCAL 14     /* mean difference accepted near the last frame */
 #define FMV_ACCEPT_GLOBAL 9     /* mean difference accepted in a global search */
 #define FMV_NEAR_GLOBAL  27     /* difference under which a vertical re-alignment is tried */
@@ -58,8 +60,8 @@ typedef struct Slot {
 } Slot;
 
 static int s_init = 0, s_enabled = 0;
-static Movie s_movies[FMV_MAX_MOVIES];
-static int s_nmovies = 0;
+static Movie *s_movies;                   /* fixed once the workers start */
+static int s_nmovies = 0, s_movies_cap = 0;
 static Slot s_ring[FMV_RING];
 static SDL_mutex *s_mutex;
 static SDL_cond *s_cond;
@@ -75,6 +77,8 @@ static int s_have_timeline;
 static uint64_t s_hd_frames = 0, s_queries = 0, s_misses = 0;
 static uint8_t *s_shown = NULL;           /* copy of the presented HD frame */
 static size_t s_shown_cap = 0;
+static uint32_t *s_scan = NULL;           /* 15-bit display expanded for the signature */
+static size_t s_scan_cap = 0;
 static int s_shown_w = 0, s_shown_h = 0;
 static int s_shown_movie = -1, s_shown_frame = -1;
 static uint64_t s_shown_serial = 0;
@@ -166,7 +170,13 @@ static int worker(void *arg) {
 }
 
 static void load_movie(const char *dir) {
-    if (s_nmovies >= FMV_MAX_MOVIES) return;
+    if (s_nmovies == s_movies_cap) {
+        Movie *next = (Movie *)realloc(s_movies, (size_t)(s_movies_cap + FMV_MOVIES_GROW) * sizeof *next);
+        if (!next) return;
+        memset(next + s_movies_cap, 0, FMV_MOVIES_GROW * sizeof *next);
+        s_movies = next;
+        s_movies_cap += FMV_MOVIES_GROW;
+    }
     const size_t dir_len = strlen(dir);
     if (dir_len >= sizeof s_movies[0].dir) return;
     char path[1100];
@@ -303,7 +313,8 @@ void gpu_fmv_hd_shutdown(void) {
         free(s_movies[i].frame_lbas);
     }
     memset(s_ring, 0, sizeof s_ring);
-    memset(s_movies, 0, sizeof s_movies);
+    free(s_movies); s_movies = NULL; s_movies_cap = 0;
+    free(s_scan); s_scan = NULL; s_scan_cap = 0;
     if (s_cond) SDL_DestroyCond(s_cond);
     if (s_mutex) SDL_DestroyMutex(s_mutex);
     s_cond = NULL; s_mutex = NULL;
@@ -316,30 +327,21 @@ void gpu_fmv_hd_shutdown(void) {
     memset(&s_last_timeline, 0, sizeof s_last_timeline);
 }
 
-static void signature(const uint32_t *bgra, int src_w, int x0, int y0, int w, int h,
-                      int sw, int sh, uint8_t *out) {
-    for (int gy = 0; gy < sh; ++gy) {
-        const int ya = y0 + gy * h / sh, yb = y0 + (gy + 1) * h / sh;
-        for (int gx = 0; gx < sw; ++gx) {
-            const int xa = x0 + gx * w / sw, xb = x0 + (gx + 1) * w / sw;
-            uint64_t sum = 0;
-            uint32_t n = 0;
-            for (int y = ya; y < yb; ++y)
-                for (int x = xa; x < xb; ++x) {
-                    const uint32_t p = bgra[(size_t)y * src_w + x];
-                    const uint32_t r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
-                    sum += (r * 77 + g * 150 + b * 29) >> 8;
-                    ++n;
-                }
-            out[gy * sw + gx] = (uint8_t)(n ? sum / n : 0);
-        }
-    }
+/* Mean absolute difference in 1/FMV_DIST_ONE steps: neighbouring frames of a
+ * slow shot differ by less than one whole step, and the closest must win. */
+static unsigned distance(const uint8_t *a, const uint8_t *b, size_t n) {
+    uint64_t d = 0;
+    for (size_t i = 0; i < n; ++i) d += (unsigned)abs((int)a[i] - (int)b[i]);
+    return (unsigned)(d * FMV_DIST_ONE / n);
 }
 
-static unsigned distance(const uint8_t *a, const uint8_t *b, size_t n) {
-    unsigned d = 0;
-    for (size_t i = 0; i < n; ++i) d += (unsigned)abs((int)a[i] - (int)b[i]);
-    return (unsigned)(d / n);
+/* Of two frames that look equally right, the one playback should be on:
+ * the same frame while the picture is the same, the next one for a new
+ * picture, and the newest delivered one when nothing is tracked yet. */
+static int better_tie(int f, int over, int tracked, int target) {
+    if (!tracked) return f > over;
+    const int a = abs(f - target), b = abs(over - target);
+    return a < b || (a == b && f > over);
 }
 
 static Slot *slot_for(int movie, int frame, int request) {
@@ -363,8 +365,8 @@ static Slot *slot_for(int movie, int frame, int request) {
 static unsigned s_dbg_best = ~0u;
 static int s_dbg_src_w, s_dbg_src_h, s_dbg_frame = -1;
 
-int gpu_fmv_hd_lookup(const uint32_t *bgra, int src_w, int src_h, int content_w,
-                      FmvHdTimeline timeline, FmvHdImage *out) {
+static int lookup(const uint32_t *bgra, int src_w, int src_h, int content_w, int need_owned,
+                  FmvHdTimeline timeline, FmvHdImage *out) {
     init_once();
     if (!s_enabled || !bgra || src_w <= 0 || src_h <= 0 ||
         src_w > 16384 || src_h > 16384 || !out) return 0;
@@ -404,8 +406,8 @@ int gpu_fmv_hd_lookup(const uint32_t *bgra, int src_w, int src_h, int content_w,
             const int ntry = pass == 0 ? 1 : (int)(sizeof k_dys / sizeof k_dys[0]);
             unsigned m_d = ~0u; int m_f = -1, m_dy = mv->dy;
             for (int t = 0; t < ntry; ++t) {
-                if (t == 1 && m_d > FMV_NEAR_GLOBAL) break;
-                if (t > 0 && m_d <= FMV_ACCEPT_GLOBAL / 2) break;
+                if (t == 1 && m_d > FMV_NEAR_GLOBAL * FMV_DIST_ONE) break;
+                if (t > 0 && m_d <= FMV_ACCEPT_GLOBAL / 2 * FMV_DIST_ONE) break;
                 const int dy = mv->dy + k_dys[t];
                 /* A src_w x src_h movie placed at (off_x, off_y) of a native disp_w x disp_h
                  * display, presented here scaled to cw x src_h. */
@@ -419,17 +421,24 @@ int gpu_fmv_hd_lookup(const uint32_t *bgra, int src_w, int src_h, int content_w,
                 int y0 = oy * src_h / dh;
                 if (x0 + fw > cw) x0 = cw - fw;
                 if (y0 + fh > src_h || y0 < 0) continue;
-                signature(bgra, src_w, x0, y0, fw, fh, (int)mv->h.sig_w, (int)mv->h.sig_h, sig);
+                if (!fmv_hd_signature(bgra, src_w, x0, y0, fw, fh, (int)mv->h.sig_w,
+                                      (int)mv->h.sig_h, need_owned, sig)) continue;
                 for (int f = lo; f <= hi; ++f) {
-                    if (mv->bound_stream && (timeline.delivered_lba < mv->frame_lbas[f] ||
-                        (f + 1 < (int)mv->h.frames && timeline.delivered_lba >= mv->frame_lbas[f + 1])))
-                        continue;
+                    /* A frame cannot be on screen before its first sector was
+                     * delivered. It can be on screen long after: games buffer
+                     * several frames ahead, so the sector being read now
+                     * belongs to a later frame than the one shown. */
+                    if (mv->bound_stream && timeline.delivered_lba < mv->frame_lbas[f]) break;
                     const unsigned d = distance(sig, mv->sigs + (size_t)f * n, n);
-                    if (d < m_d) { m_d = d; m_f = f; m_dy = dy; }
+                    if (d < m_d || (d == m_d && m_f >= 0 && dy == m_dy &&
+                                    better_tie(f, m_f, m == s_cur_movie && s_cur_src >= 0,
+                                               s_cur_src + (new_decode ? 1 : 0)))) {
+                        m_d = d; m_f = f; m_dy = dy;
+                    }
                 }
             }
             if (m_d < s_dbg_best) { s_dbg_best = m_d; s_dbg_frame = m_f; }
-            if (m_d <= (unsigned)(pass == 0 ? FMV_ACCEPT_LOCAL : FMV_ACCEPT_GLOBAL) && m_d < best_d) {
+            if (m_d <= (pass == 0 ? FMV_ACCEPT_LOCAL : FMV_ACCEPT_GLOBAL) * FMV_DIST_ONE && m_d < best_d) {
                 best_d = m_d; best_m = m; best_f = m_f; mv->dy = m_dy;
             }
         }
@@ -486,6 +495,42 @@ int gpu_fmv_hd_lookup(const uint32_t *bgra, int src_w, int src_h, int content_w,
     return 0;
 }
 
+int gpu_fmv_hd_lookup(const uint32_t *bgra, int src_w, int src_h, int content_w,
+                      FmvHdTimeline timeline, FmvHdImage *out) {
+    return lookup(bgra, src_w, src_h, content_w, 0, timeline, out);
+}
+
+int gpu_fmv_hd_stream_known(int32_t stream_lba) {
+    init_once();
+    if (!s_enabled) return 0;
+    for (int m = 0; m < s_nmovies; ++m)
+        if (s_movies[m].bound_stream && stream_lba >= s_movies[m].h.stream_lba_lo &&
+            stream_lba <= s_movies[m].h.stream_lba_hi) return 1;
+    return 0;
+}
+
+int gpu_fmv_hd_lookup_vram(const uint16_t *vram, const uint8_t *uploaded, int x, int y,
+                           int w, int h, FmvHdTimeline timeline, FmvHdImage *out) {
+    if (!vram || !uploaded || w <= 0 || h <= 0 || w > FMV_VRAM_W || h > FMV_VRAM_H) return 0;
+    const size_t n = (size_t)w * h;
+    if (n > s_scan_cap) {
+        uint32_t *next = (uint32_t *)realloc(s_scan, n * sizeof *next);
+        if (!next) return 0;
+        s_scan = next; s_scan_cap = n;
+    }
+    for (int j = 0; j < h; ++j) {
+        const int vy = (y + j) & (FMV_VRAM_H - 1);
+        const uint16_t *row = vram + (size_t)vy * FMV_VRAM_W;
+        const uint8_t *own = uploaded + (size_t)(vy / FMV_TILE) * (FMV_VRAM_W / FMV_TILE);
+        uint32_t *dst = s_scan + (size_t)j * w;
+        for (int i = 0; i < w; ++i) {
+            const int vx = (x + i) & (FMV_VRAM_W - 1);
+            dst[i] = fmv_hd_expand15(row[vx], own[vx / FMV_TILE] ? 255u : 0u);
+        }
+    }
+    return lookup(s_scan, w, h, 0, 1, timeline, out);
+}
+
 void gpu_fmv_hd_stats(uint64_t *hd_frames, uint64_t *queries, uint64_t *misses) {
     if (hd_frames) *hd_frames = s_hd_frames;
     if (queries) *queries = s_queries;
@@ -500,7 +545,8 @@ int gpu_fmv_hd_debug_json(char *out, size_t cap) {
         "\"stream_generation\":%llu,\"stream_lba\":%d,\"delivered_lba\":%d,"
         "\"decode_serial\":%u",
         s_init, s_enabled, s_nmovies, (unsigned long long)s_queries, (unsigned long long)s_hd_frames,
-        (unsigned long long)s_misses, s_dbg_src_w, s_dbg_src_h, s_dbg_best, s_dbg_frame, s_cur_src,
+        (unsigned long long)s_misses, s_dbg_src_w, s_dbg_src_h,
+        s_dbg_best == ~0u ? ~0u : s_dbg_best / FMV_DIST_ONE, s_dbg_frame, s_cur_src,
         s_cur_movie >= 0 ? s_movies[s_cur_movie].dy : 0,
         (unsigned long long)s_last_timeline.cycle,
         (unsigned long long)s_last_timeline.epoch,

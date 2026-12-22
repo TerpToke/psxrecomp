@@ -1,23 +1,60 @@
 # HD FMV guest timeline contract
 
-The optional `fmv_hd/` decoder replaces a 24-bit scanout only when the scanout
+The optional `fmv_hd/` decoder replaces a movie scanout only when the scanout
 signature identifies a pack source frame. The presenter receives an immutable
 `FmvHdTimeline` captured with that native scanout on the guest thread: guest
 cycle, guest frame, execution epoch, CD stream generation and start LBA,
-delivered sector LBA, and MDEC decode ordinal. FMVHD003 packs bind a movie to
+delivered sector LBA, and a picture ordinal. FMVHD003 packs bind a movie to
 an inclusive SetLoc range and provide one starting sector LBA per source
-frame. The current delivered sector interval selects that source frame before
-its signature is checked. This disambiguates identical source images across
-movies and within one movie. An unmatched scanout or failed decode uses the
-native frame. FMVHD002 packs lack stream/frame identity and are rejected by
-default; `PSX_FMV_HD_LEGACY=1` enables the old signature-only behavior.
+frame. An unmatched scanout or failed decode uses the native frame. FMVHD002
+packs lack stream/frame identity and are rejected by default;
+`PSX_FMV_HD_LEGACY=1` enables the old signature-only behavior.
+
+Which source frame is on screen is decided by the picture. The delivered
+sector only bounds the search: a frame cannot be shown before its first sector
+arrived, but a game that buffers ahead shows it well after, so the sector being
+read belongs to a later frame. Among the delivered frames the closest signature
+wins. Source frames that look the same are told apart by playback order: the
+tracked frame while the picture stays, the next one for a new picture, the
+newest delivered one when nothing is tracked. Signatures therefore have to come
+from an exact MDEC decode at the display's own depth (`psxrecomp-fmv` does
+this), so that the right frame is at distance zero.
+
+Both display depths are covered, on the OpenGL renderer:
+
+- **24-bit:** the scanout is composed from the CPU copy of VRAM, and the picture
+  ordinal is the MDEC decode count.
+- **15-bit:** the display normally goes from the GPU's VRAM to the window without
+  passing through the CPU. Movie frames are guest uploads, so their pixels are
+  already in the renderer's upload copy and nothing is read back. While a pack
+  movie's stream is current the renderer keeps a map of 8x8 blocks last written
+  by an upload; if the GPU drew over any block of the movie area, the native
+  picture is shown. The picture ordinal is the display flip count, because the
+  decoder is already working on a later frame when a picture appears.
+
+There is no limit on the number of movies in a pack.
+
+## Making a pack
+
+`psxrecomp-fmv` (built with the recompiler tools) reads the player's own disc:
+
+- `psxrecomp-fmv list --disc <cue|bin|chd>` lists the streamed movies.
+- `psxrecomp-fmv test-pack --disc <cue|bin|chd> --out <dir> --movie NAME`
+  writes a pack whose frames are the disc's own, enlarged and stamped with
+  `movie:frame`. Point `PSX_FMV_HD_DIR` at it to see each replacement land on its
+  own picture. TCP `fmv_hd` reports `last_best_dist` 0 for an exact match.
+
+A pack holds pictures from the disc. It stays on the player's computer and is
+never committed or shipped.
+
+## Timeline
 
 Within one recognized source frame, interpolated HD subframes advance from
 guest cycles at 33,868,800 cycles/second. Repeated presents while the guest is
 paused keep the same subframe. A new recognized source frame starts at
 subframe zero. Savestate and rollback loads increment the execution epoch;
 backward guest cycles or frame numbers and a new CD SetLoc/seek generation also
-reset recognition. A new MDEC decode ordinal resets subframe phase even if the
+reset recognition. A new picture ordinal resets subframe phase even if the
 source image is identical. A non-movie
 scanout ends recognition, including a skip or movie end. Restart/context
 recreation releases the decoder and all tracking.

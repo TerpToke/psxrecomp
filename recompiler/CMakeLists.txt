@@ -171,6 +171,19 @@ if(PSXRECOMP_ENABLE_CHD)
     elseif(MSVC)
         target_link_options(psxrecomp PRIVATE /STACK:16777216)
     endif()
+
+    # psxrecomp-fmv — movie packs for the runtime's FMV replacement, built from
+    # the player's own disc (docs/FMV_HD_TIMELINE.md). It decodes with the
+    # runtime's own MDEC, so a pack's signatures match the game's pixels.
+    add_executable(psxrecomp-fmv
+        src/main_fmv.cpp
+        ../runtime/src/psx_str_video.c
+        ../runtime/src/mdec.c
+        ../runtime/src/cue_sheet.cpp
+        ../runtime/src/iso_reader.cpp
+    )
+    target_include_directories(psxrecomp-fmv PRIVATE ../runtime/include)
+    target_link_libraries(psxrecomp-fmv PRIVATE chdr-static recomp-image-core::core)
 endif()
 
 # psxrecomp-analyze — developer-facing static function discovery.
@@ -1272,6 +1285,16 @@ if(BUILD_TESTING)
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_cli_generate_aot_static.py
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        # psxrecomp-fmv on a synthetic disc: stream walking, both DC codings of
+        # the bitstream, and the pack the runtime will load.
+        if(TARGET psxrecomp-fmv)
+            add_test(
+                NAME fmv_pack_tool
+                COMMAND ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_fmv_pack.py
+                        --tool $<TARGET_FILE:psxrecomp-fmv>
+                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        endif()
         # psxrecomp_cli.py rebuild: the pre-build mtime clamp works without
         # lutimes (Windows), --cmake-extra wins over the shipping
         # PSX_DEBUG_TOOLS=OFF default, and the build runs the configuring cmake.

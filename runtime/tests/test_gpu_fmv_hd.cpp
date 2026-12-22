@@ -10,6 +10,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <vector>
+#include <algorithm>
+#include <cstdio>
 
 static std::atomic<int> allocation_failure{-1};
 static int thread_failure=-1, threads_started;
@@ -146,6 +149,87 @@ int main() {
     gpu_fmv_hd_reset_tracking();
     check(lookup() && output.rgba[0]==0,"movie end/skip clears held frame identity");
     gpu_fmv_hd_shutdown();
+
+    /* 15-bit displays. Frames are grey levels in VRAM; HD frame N is a PNG whose
+     * red channel says N, so the test reads back which frame was chosen. */
+    {
+        const int shades[]={2,9,9,9,16,23};          /* frames 1-3 are the same picture */
+        const int count=6, movies=27;                /* more movies than one growth step */
+        std::ofstream list(root/"liste.txt");
+        for(int m=0;m<movies;++m) {
+            const auto name="m"+std::to_string(m);
+            list<<name<<'\n';
+            fs::create_directories(root/name/"frames");
+            FmvHdIndexHeader h{};
+            std::memcpy(h.magic,"FMVHD003",8);
+            h.frames=count;h.sig_w=h.sig_h=2;h.sub=1;h.fps_num=15;h.fps_den=1;
+            h.src_w=h.src_h=h.disp_w=h.disp_h=16;
+            h.stream_lba_lo=1000*m;h.stream_lba_hi=1000*m+100;
+            std::ofstream out(root/name/"index.bin",std::ios::binary);
+            out.write(reinterpret_cast<const char*>(&h),sizeof h);
+            for(int s:shades) {
+                const int v=(s<<3)|(s>>2);
+                for(int i=0;i<4;++i)out.put(static_cast<char>((v*77+v*150+v*29)>>8));
+            }
+            for(int f=0;f<count;++f){const int32_t lba=1000*m+10*f;out.write(reinterpret_cast<const char*>(&lba),sizeof lba);}
+            for(int f=0;f<count;++f) {
+                uint8_t px[16];
+                for(int i=0;i<4;++i){px[i*4]=static_cast<uint8_t>(f*10);px[i*4+1]=static_cast<uint8_t>(m);px[i*4+2]=0;px[i*4+3]=255;}
+                char file[32];std::snprintf(file,sizeof file,"%06d.png",f);
+                FILE *png=std::fopen((root/name/"frames"/file).string().c_str(),"wb");
+                check(png && png_write_rgba(png,px,2,2),"create numbered frame");
+                if(png)std::fclose(png);
+            }
+        }
+        list.close();
+        std::vector<uint16_t> vram(FMV_VRAM_W*FMV_VRAM_H);
+        std::vector<uint8_t> owned(FMV_VRAM_W/FMV_TILE*(FMV_VRAM_H/FMV_TILE),1);
+        auto paint=[&](int y,int shade) {
+            for(int j=0;j<16;++j)for(int i=0;i<16;++i)
+                vram[(y+j)*FMV_VRAM_W+i]=static_cast<uint16_t>(0x8000|shade|shade<<5|shade<<10);
+        };
+        const int movie=26;
+        FmvHdTimeline t{1000,1,9,9,1000*movie,1000*movie,1};
+        /* Which HD frame the display at y shows; -1 for the game's own. Retries
+         * only while the wanted frame is still decoding. */
+        auto shown=[&](int y,int want) {
+            int got=-1;
+            for(int i=0;i<300;++i) {
+                FmvHdImage img{};
+                got=gpu_fmv_hd_lookup_vram(vram.data(),owned.data(),0,y,16,16,t,&img)?img.rgba[0]/10:-1;
+                if(got>=0 && img.rgba[1]!=movie)return -2;
+                if(got==want)break;
+                SDL_Delay(2);
+            }
+            return got;
+        };
+        check(gpu_fmv_hd_stream_known(1000*movie),"every movie of a large pack is loaded");
+        check(!gpu_fmv_hd_stream_known(999999),"a stream outside the pack is not a movie");
+        paint(0,shades[0]);
+        check(shown(0,0)==0,"15-bit display shows its first HD frame");
+        /* The stream runs three frames ahead of the picture throughout. */
+        for(int f=1;f<count;++f) {
+            const int y=(f&1)*256;
+            t.delivered_lba=1000*movie+10*(f+3);
+            check(shown(y^256,f-1)==f-1,"reading ahead does not advance the shown frame");
+            paint(y,shades[f]);
+            t.decode_serial++;t.cycle+=2257920;t.frame+=4;
+            check(shown(y,f)==f,"each flip shows its own HD frame, repeated pictures included");
+        }
+        const size_t shown_block=256/FMV_TILE*(FMV_VRAM_W/FMV_TILE);
+        owned[shown_block]=0;
+        check(shown(256,-1)==-1,"a movie area the GPU drew over shows the game's own picture");
+        owned[shown_block]=1;
+        check(shown(256,5)==5,"and the HD frame again once it is all movie");
+        std::fill(owned.begin()+static_cast<std::ptrdiff_t>(shown_block),owned.end(),uint8_t(0));
+        check(shown(256,-1)==-1,"an area never uploaded shows the game's own picture");
+        gpu_fmv_hd_shutdown();
+        std::fill(owned.begin(),owned.end(),uint8_t(1));
+        t.delivered_lba=1000*movie+20;t.epoch++;
+        paint(0,shades[4]);
+        check(shown(0,-1)==-1,"a frame whose sectors have not arrived is never shown");
+        gpu_fmv_hd_shutdown();
+    }
     fs::remove_all(root);
     if(!failures)std::cout<<"PASS FMV bounds, lifecycle and guest timeline\n";
     return failures?1:0;
