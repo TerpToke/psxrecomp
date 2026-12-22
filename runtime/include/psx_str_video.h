@@ -38,6 +38,9 @@ void psx_str_mdec_setup(void);
  * w x h picture (both rounded up to 16 by the caller). Returns 1 on success. */
 int psx_str_decode15(const uint16_t *runlevel, size_t halfwords,
                      uint32_t w, uint32_t h, uint16_t *rgb555);
+/* The same picture in the MDEC's 24-bit mode, as R, G, B bytes. */
+int psx_str_decode24(const uint16_t *runlevel, size_t halfwords,
+                     uint32_t w, uint32_t h, uint8_t *rgb);
 
 #ifdef __cplusplus
 }

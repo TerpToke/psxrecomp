@@ -2,6 +2,11 @@
  *
  *   psxrecomp-fmv list --disc <cue|bin|chd>
  *       Every streamed movie on the disc: size, frames, rate, sectors.
+ *   psxrecomp-fmv export --disc <cue|bin|chd> --out <dir>
+ *                        (--movie NAME ... | --all) [--every N]
+ *       Clean frames as <dir>/NAME/NNNNNN.png, numbered as a pack numbers them:
+ *       the source for upscaling. They are decoded in 24 bits, which keeps
+ *       color steps a 15-bit game rounds away.
  *   psxrecomp-fmv test-pack --disc <cue|bin|chd> --out <dir>
  *                           (--movie NAME ... | --all) [--display WxH]
  *       A pack whose "HD" frames are the disc's own, enlarged twice and stamped
@@ -112,14 +117,26 @@ uint32_t each_frame(PS1::ISOReader& disc, const Movie& m, F&& take) {
 
 uint32_t up16(uint32_t v) { return (v + 15) & ~15u; }
 
+std::vector<uint16_t> g_words(0x20000);
+
+bool decode_rgb(const Frame& f, const Movie& m, std::vector<uint8_t>& out) {
+    const uint32_t w = up16(m.w), h = up16(m.h);
+    std::vector<uint8_t> px(static_cast<size_t>(w) * h * 3);
+    const size_t n = psx_bs_to_runlevel(f.bits.data(), f.bits.size(), w, h, g_words.data(), g_words.size(), nullptr);
+    if (!n || !psx_str_decode24(g_words.data(), n, w, h, px.data())) return false;
+    out.resize(static_cast<size_t>(m.w) * m.h * 3);
+    for (uint32_t y = 0; y < m.h; ++y)
+        std::memcpy(&out[static_cast<size_t>(y) * m.w * 3], &px[static_cast<size_t>(y) * w * 3], m.w * 3u);
+    return true;
+}
+
 /* One frame as the 0xFFRRGGBB pixels its 15-bit display holds. */
 bool decode(const Frame& f, const Movie& m, std::vector<uint32_t>& out, const char** why) {
-    static std::vector<uint16_t> words(0x20000);
     const uint32_t w = up16(m.w), h = up16(m.h);
     std::vector<uint16_t> px(static_cast<size_t>(w) * h);
-    const size_t n = psx_bs_to_runlevel(f.bits.data(), f.bits.size(), w, h, words.data(), words.size(), why);
+    const size_t n = psx_bs_to_runlevel(f.bits.data(), f.bits.size(), w, h, g_words.data(), g_words.size(), why);
     if (!n) return false;
-    if (!psx_str_decode15(words.data(), n, w, h, px.data())) { *why = "MDEC output is short"; return false; }
+    if (!psx_str_decode15(g_words.data(), n, w, h, px.data())) { *why = "MDEC output is short"; return false; }
     out.resize(static_cast<size_t>(m.w) * m.h);
     for (uint32_t y = 0; y < m.h; ++y)
         for (uint32_t x = 0; x < m.w; ++x)
@@ -177,8 +194,17 @@ std::string upper(std::string s) {
     return s;
 }
 
+bool write_png(const fs::path& path, const std::vector<uint8_t>& rgb, uint32_t w, uint32_t h) {
+    std::FILE* out = std::fopen(path.string().c_str(), "wb");
+    if (!out) return false;
+    const bool ok = png_write_rgb(out, rgb.data(), w, h) != 0;
+    return std::fclose(out) == 0 && ok;
+}
+
 int usage() {
     std::printf("psxrecomp-fmv list --disc <cue|bin|chd>\n"
+                "psxrecomp-fmv export --disc <cue|bin|chd> --out <dir> (--movie NAME ... | --all)\n"
+                "                     [--every N]\n"
                 "psxrecomp-fmv test-pack --disc <cue|bin|chd> --out <dir> (--movie NAME ... | --all)\n"
                 "                        [--display WxH]\n");
     return 2;
@@ -212,20 +238,58 @@ int list(PS1::ISOReader& disc, const std::vector<Movie>& movies) {
     return bad ? 1 : 0;
 }
 
-int test_pack(PS1::ISOReader& disc, const std::vector<Movie>& movies, const fs::path& root,
-              const std::vector<std::string>& wanted, bool all, uint32_t disp_w, uint32_t disp_h) {
+/* The movies asked for, each with its number on the disc (from 1) and a folder
+ * name no other movie has. */
+struct Pick { const Movie* movie; size_t number; std::string name; };
+
+int pick(const std::vector<Movie>& movies, const std::vector<std::string>& wanted, bool all,
+         const fs::path& root, std::vector<Pick>& out) {
     for (const auto& name : wanted)
         if (std::none_of(movies.begin(), movies.end(), [&](const Movie& m) { return upper(m.name) == name; }))
             return fail("no movie named " + name + " on this disc");
     std::error_code ec;
     if (fs::exists(root, ec) && !fs::is_empty(root, ec)) return fail(root.string() + " is not empty");
-    std::string names;
     std::map<std::string, int> used;
     for (size_t i = 0; i < movies.size(); ++i) {
         const Movie& m = movies[i];
         if (!all && std::find(wanted.begin(), wanted.end(), upper(m.name)) == wanted.end()) continue;
         const int copy = used[upper(m.name)]++;
-        const std::string name = copy ? m.name + "-" + std::to_string(copy + 1) : m.name;
+        out.push_back({&m, i + 1, copy ? m.name + "-" + std::to_string(copy + 1) : m.name});
+    }
+    return 0;
+}
+
+int export_frames(PS1::ISOReader& disc, const std::vector<Pick>& picks, const fs::path& root, uint32_t every) {
+    for (const Pick& p : picks) {
+        std::error_code ec;
+        const fs::path dir = root / p.name;
+        if (!fs::create_directories(dir, ec)) return fail("cannot create " + dir.string());
+        std::vector<uint8_t> rgb;
+        std::string error;
+        uint32_t index = 0, written = 0;
+        each_frame(disc, *p.movie, [&](const Frame& f) {
+            if (!error.empty() || !decode_rgb(f, *p.movie, rgb)) return;
+            const uint32_t at = index++;
+            if (at % every) return;
+            char file[32];
+            std::snprintf(file, sizeof file, "%06u.png", at);
+            if (!write_png(dir / file, rgb, p.movie->w, p.movie->h)) error = "cannot write " + (dir / file).string();
+            ++written;
+        });
+        if (!error.empty()) return fail(error);
+        std::printf("%-12s %u of %u frames\n", p.name.c_str(), written, index);
+        std::fflush(stdout);
+    }
+    return 0;
+}
+
+int test_pack(PS1::ISOReader& disc, const std::vector<Pick>& picks, const fs::path& root,
+              uint32_t disp_w, uint32_t disp_h) {
+    std::string names;
+    std::error_code ec;
+    for (const auto& [movie, number, name] : picks) {
+        const Movie& m = *movie;
+        const size_t shown_number = number;             /* bindings cannot be captured in C++17 */
         const fs::path dir = root / name;
         if (!fs::create_directories(dir / "frames", ec)) return fail("cannot create " + dir.string());
         std::vector<uint8_t> sigs, rgb;
@@ -251,14 +315,11 @@ int test_pack(PS1::ISOReader& disc, const std::vector<Movie>& movies, const fs::
                     o[2] = static_cast<uint8_t>(p);
                 }
             char text[32], file[32];
-            std::snprintf(text, sizeof text, "%02zu:%04u", i + 1, f.number);
+            std::snprintf(text, sizeof text, "%02zu:%04u", shown_number, f.number);
             stamp(rgb, w, h, text);
             std::snprintf(file, sizeof file, "%06zu.png", lbas.size());
-            std::FILE* out = std::fopen((dir / "frames" / file).string().c_str(), "wb");
-            const bool ok = out && png_write_rgb(out, rgb.data(), static_cast<uint32_t>(w), static_cast<uint32_t>(h));
-            if (out && std::fclose(out) != 0) error = "cannot write ";
-            if (!ok) error = "cannot write ";
-            if (!error.empty()) error += (dir / "frames" / file).string();
+            if (!write_png(dir / "frames" / file, rgb, static_cast<uint32_t>(w), static_cast<uint32_t>(h)))
+                error = "cannot write " + (dir / "frames" / file).string();
             lbas.push_back(static_cast<int32_t>(f.lba));
         });
         if (!error.empty()) return fail(error);
@@ -266,7 +327,7 @@ int test_pack(PS1::ISOReader& disc, const std::vector<Movie>& movies, const fs::
         if (!write_index(dir / "index.bin", m, sigs, lbas, disp_w, disp_h))
             return fail("cannot write the index of " + m.path);
         names += name + "\n";
-        std::printf("%02zu %-12s %zu frames", i + 1, name.c_str(), lbas.size());
+        std::printf("%02zu %-12s %zu frames", number, name.c_str(), lbas.size());
         if (broken + undecoded) std::printf(" (%u left out: incomplete or undecodable)", broken + undecoded);
         std::printf("\n");
         std::fflush(stdout);
@@ -285,7 +346,7 @@ int main(int argc, char** argv) {
     std::string disc_path, out;
     std::vector<std::string> wanted;
     bool all = false;
-    uint32_t disp_w = 0, disp_h = 0;
+    uint32_t disp_w = 0, disp_h = 0, every = 1;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--all") { all = true; continue; }
@@ -294,7 +355,9 @@ int main(int argc, char** argv) {
         if (a == "--disc") disc_path = v;
         else if (a == "--out") out = v;
         else if (a == "--movie") wanted.push_back(upper(v));
-        else if (a == "--display") {
+        else if (a == "--every") {
+            if (std::sscanf(v.c_str(), "%u", &every) != 1 || !every) return usage();
+        } else if (a == "--display") {
             if (std::sscanf(v.c_str(), "%ux%u", &disp_w, &disp_h) != 2 || !disp_w || !disp_h) return usage();
         } else return usage();
     }
@@ -306,7 +369,9 @@ int main(int argc, char** argv) {
     if (movies.empty()) return fail("no streamed movies on this disc");
     psx_str_mdec_setup();
     if (command == "list") return list(disc, movies);
-    if (command == "test-pack" && !out.empty() && all == wanted.empty())
-        return test_pack(disc, movies, out, wanted, all, disp_w, disp_h);
-    return usage();
+    if ((command != "test-pack" && command != "export") || out.empty() || all != wanted.empty()) return usage();
+    std::vector<Pick> picks;
+    if (const int failed = pick(movies, wanted, all, out, picks)) return failed;
+    return command == "export" ? export_frames(disc, picks, out, every)
+                               : test_pack(disc, picks, out, disp_w, disp_h);
 }

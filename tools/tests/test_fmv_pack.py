@@ -155,6 +155,17 @@ def main():
         assert signatures[0] == signatures[1], "both bitstream versions decode to the same pictures"
         code, text = run("test-pack", "--disc", tmp / "d.cue", "--out", tmp / "pack", "--all")
         assert code == 1 and "not empty" in text, text
+        code, text = run("export", "--disc", tmp / "d.cue", "--out", tmp / "raw", "--movie", "two", "--every", 2)
+        assert code == 0, text
+        files = sorted((tmp / "raw/TWO").iterdir())
+        assert [p.name for p in files] == ["000000.png", "000002.png", "000004.png"], files
+        for p, i in zip(files, kept[::2]):
+            b = p.read_bytes()
+            assert struct.unpack(">II", b[16:24]) == (W, H)
+            raw_rows = b[41 + 2 + 5:]                            # one stored block after the zlib header
+            px = b"".join(raw_rows[y * (W * 3 + 1) + 1:(y + 1) * (W * 3 + 1)] for y in range(H))
+            mean, want = sum(px) / len(px), max(0, min(255, 128 + SHADES[i] / 4))
+            assert len(px) == W * H * 3 and abs(mean - want) < 4, (p.name, mean, want)
     print("PASS psxrecomp-fmv")
 
 

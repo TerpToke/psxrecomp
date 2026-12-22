@@ -39,6 +39,8 @@ There is no limit on the number of movies in a pack.
 `psxrecomp-fmv` (built with the recompiler tools) reads the player's own disc:
 
 - `psxrecomp-fmv list --disc <cue|bin|chd>` lists the streamed movies.
+- `psxrecomp-fmv export --disc <cue|bin|chd> --out <dir> --movie NAME` saves the
+  clean frames for upscaling, decoded in 24 bits.
 - `psxrecomp-fmv test-pack --disc <cue|bin|chd> --out <dir> --movie NAME`
   writes a pack whose frames are the disc's own, enlarged and stamped with
   `movie:frame`. Point `PSX_FMV_HD_DIR` at it to see each replacement land on its

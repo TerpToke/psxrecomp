@@ -201,25 +201,36 @@ void psx_str_mdec_setup(void) {
     mdec_dma_write_words(words, 32);
 }
 
-int psx_str_decode15(const uint16_t *runlevel, size_t halfwords,
-                     uint32_t w, uint32_t h, uint16_t *rgb555) {
+/* Decodes into tightly packed rows of `px` bytes per pixel (2 or 3). */
+static int decode(uint32_t command, const uint16_t *runlevel, size_t halfwords,
+                  uint32_t w, uint32_t h, uint32_t px, uint8_t *out) {
     if (w % 16 || h % 16 || halfwords % 2 || halfwords / 2 > 0xFFFFu) return 0;
-    /* Decode, 15-bit output, bit 15 clear: what DecDCTin sends for mode 0. */
-    mdec_dma_write_word(0x38000000u | (uint32_t)(halfwords / 2));
+    mdec_dma_write_word(command | (uint32_t)(halfwords / 2));
     for (size_t i = 0; i < halfwords; i += 2)
         mdec_dma_write_word((uint32_t)runlevel[i] | (uint32_t)runlevel[i + 1] << 16);
     /* Macroblocks run down each column of the picture, then across. */
+    const uint32_t words = 64 * px;
     int ok = 1;
-    for (uint32_t mx = 0; mx < w; mx += 16)
+    for (uint32_t mx = 0; mx < w && ok; mx += 16)
         for (uint32_t my = 0; my < h; my += 16) {
-            uint32_t mb[128];
-            if (mdec_dma_read_words(mb, 128) != 128) { ok = 0; break; }
-            uint16_t px[256];
-            memcpy(px, mb, sizeof px);
+            uint32_t mb[192];
+            if (mdec_dma_read_words(mb, words) != words) { ok = 0; break; }
             for (uint32_t y = 0; y < 16; ++y)
-                memcpy(rgb555 + (size_t)(my + y) * w + mx, px + y * 16, 32);
+                memcpy(out + ((size_t)(my + y) * w + mx) * px,
+                       (const uint8_t *)mb + y * 16 * px, 16 * px);
         }
     uint32_t rest[64];
     while (mdec_dma_read_ready()) (void)mdec_dma_read_words(rest, 64);
     return ok;
+}
+
+/* Decode commands with bit 15 clear: what DecDCTin sends for modes 0 and 1. */
+int psx_str_decode15(const uint16_t *runlevel, size_t halfwords,
+                     uint32_t w, uint32_t h, uint16_t *rgb555) {
+    return decode(0x38000000u, runlevel, halfwords, w, h, 2, (uint8_t *)rgb555);
+}
+
+int psx_str_decode24(const uint16_t *runlevel, size_t halfwords,
+                     uint32_t w, uint32_t h, uint8_t *rgb) {
+    return decode(0x30000000u, runlevel, halfwords, w, h, 3, rgb);
 }
