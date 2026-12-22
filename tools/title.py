@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,76 @@ from title_project import load_title
 from package_title_release import render_template
 
 ENGINE = Path(__file__).resolve().parents[1]
+DEFAULT_SOURCE = "https://github.com/RetroPortingToolKit"
+
+# Written by `add`. .cache/ and disc/ hold bytes from the original disc, so
+# they must be ignored before the first commit, not after.
+GITIGNORE = """# Generated code, builds and release packages
+build/
+build-package/
+dist/
+# Original-disc data: never commit
+disc/
+.cache/
+overlay_captures.json
+*.bin
+*.cue
+*.chd
+*.iso
+*.img
+# Players' files
+saves/
+*.mcr
+*.mcd
+__pycache__/
+"""
+
+def git_output(*argv):
+    # A repository that does not exist must read as missing, not open a login prompt.
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
+    result = subprocess.run(["git", *map(str, argv)], capture_output=True, text=True, env=env)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+def engine_source(origin):
+    """Owner part of a psxrecomp remote URL, without any login; "" if unrecognised."""
+    match = re.fullmatch(r"(https://)(?:[^/@]+@)?(.+)/psxrecomp(?:\.git)?/?", origin)
+    if match:
+        return match[1] + match[2]
+    match = re.fullmatch(r"((?:ssh://)?git@.+)/psxrecomp(?:\.git)?/?", origin)
+    return match[1] if match else ""
+
+def dependency_source(name, source=None, branch=None):
+    """(url, branch) a new title attaches for `name`.
+
+    A title gets the same framework the developer runs `add` from: this clone's
+    own origin and branch. An explicit --source or --branch must exist. An
+    inferred one that `name` lacks (a fork of psxrecomp alone, a feature branch)
+    falls back to the default, and `add` prints what it attached.
+    """
+    if source:
+        url = source.rstrip("/") + "/" + name + ".git"
+        if not git_output("ls-remote", url, "HEAD"):
+            raise SystemExit("add: cannot read " + url)
+    else:
+        owner = engine_source(git_output("-C", ENGINE, "remote", "get-url", "origin"))
+        url = (owner or DEFAULT_SOURCE) + "/" + name + ".git"
+        if owner and owner != DEFAULT_SOURCE and not git_output("ls-remote", url, "HEAD"):
+            print("add: " + url + " cannot be read; using " + DEFAULT_SOURCE, flush=True)
+            url = DEFAULT_SOURCE + "/" + name + ".git"
+    wanted = branch or git_output("-C", ENGINE, "symbolic-ref", "--short", "-q", "HEAD")
+    if wanted and not git_output("ls-remote", "--heads", url, "refs/heads/" + wanted):
+        if branch:
+            raise SystemExit("add: " + url + " has no branch " + branch)
+        print("add: " + url + " has no branch " + wanted + "; using its default branch", flush=True)
+        wanted = ""
+    return url, wanted
+
+def attach_dependencies(root, source=None, branch=None):
+    missing = [name for name in ("psxrecomp", "recomp-ui") if not (root / name).exists()]
+    # Resolve both before attaching either, so a bad --branch changes nothing.
+    for name, (url, wanted) in [(n, dependency_source(n, source, branch)) for n in missing]:
+        print("add: " + name + " from " + url + (" (" + wanted + ")" if wanted else ""), flush=True)
+        run(["git", "submodule", "add", *(["-b", wanted] if wanted else []), url, name], root)
 
 def run(argv, root):
     print("+ " + subprocess.list2cmdline(list(map(str, argv))), flush=True)
@@ -28,7 +99,12 @@ def main():
     parser.add_argument("--cmake", default=shutil.which("cmake") or "cmake")
     parser.add_argument("--jobs", type=int, default=min(8, max(1, (os.cpu_count() or 2) // 2)))
     parser.add_argument("--cmake-arg", action="append", default=[])
+    parser.add_argument("--source", help="add: account URL holding psxrecomp and recomp-ui, "
+                        "e.g. https://github.com/NAME (default: where this engine clone came from)")
+    parser.add_argument("--branch", help="add: branch of both to track (default: this engine clone's branch)")
     args = parser.parse_args()
+    if args.command != "add" and (args.source or args.branch):
+        parser.error("--source and --branch only apply to add")
     root = args.project_root.resolve()
     if args.command == "add":
         if not args.disc:
@@ -38,9 +114,7 @@ def main():
             parser.error("add will not overwrite an existing title")
         if not (root / '.git').exists():
             run(['git', 'init', root], root)
-        for dependency in ('psxrecomp', 'recomp-ui'):
-            if not (root / dependency).exists():
-                run(['git', 'submodule', 'add', 'https://github.com/RetroPortingToolKit/' + dependency + '.git', dependency], root)
+        attach_dependencies(root, args.source, args.branch)
         run(['git', 'submodule', 'update', '--init', '--recursive'], root)
         run([sys.executable, ENGINE / "tools/new_project_layout/probe_disc.py", args.disc,
              "--write-game-toml", root / "game.toml", "--write-seeds", root / "seeds/ghidra_funcs.txt"], root)
@@ -51,7 +125,7 @@ def main():
         (root / "CMakeLists.txt").write_text('cmake_minimum_required(VERSION 3.20)\nproject(PSXTitle C CXX)\n'
             'set(PSXRECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/psxrecomp" CACHE PATH "Shared engine")\n'
             'include("${PSXRECOMP_ROOT}/cmake/PsxTitle.cmake")\npsxrecomp_add_title()\n', encoding="utf-8")
-        (root / ".gitignore").write_text('build/\ndisc/\nsaves/\n*.mcr\n', encoding="utf-8")
+        (root / ".gitignore").write_text(GITIGNORE, encoding="utf-8")
     data = load_title(root, args.manifest)
     if args.command == "add":
         title = data["title"]
