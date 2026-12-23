@@ -404,6 +404,36 @@ static void spin_pause_restarts(void) {
           "of kind 5", t_dump_count, t_dumps[0].kind);
 }
 
+/* Each record goes over the last one in the same file: nothing else is made
+ * beside the game, and a shorter record leaves no old tail behind. */
+static void write_in_place(void) {
+    static char text[256];
+    char record[128];
+    const char *longer = "{\"frame_count\": 1234567}\n";
+    const char *shorter = "{\"frame_count\": 8}\n";
+    const char *longest = "{\"frame_count\": 9, \"backend\": \"psx-runtime\"}\n";
+    const char *records[] = { longer, shorter, longest };
+    const size_t sizes[] = { strlen(longer), strlen(longer), strlen(longest) };
+    for (int i = 0; i < 3; i++) {
+        const size_t n = strlen(records[i]);
+        memcpy(record, records[i], n);
+        hb_publish(record, n, sizeof(record));
+        FILE *f = fopen(HB_FILE, "rb");
+        CHECK(f != NULL, "record %d: no heartbeat file", i);
+        if (!f) return;
+        const size_t got = fread(text, 1, sizeof(text) - 1, f);
+        fclose(f);
+        text[got] = 0;
+        CHECK(got == sizes[i], "record %d: %u bytes, expected %u", i,
+              (unsigned)got, (unsigned)sizes[i]);
+        CHECK(strncmp(text, records[i], n) == 0, "record %d: wrong text", i);
+        CHECK(strspn(text + n, " ") == got - n, "record %d: old tail left", i);
+        f = fopen(HB_FILE ".tmp", "rb");
+        CHECK(f == NULL, "record %d: a second file was made", i);
+        if (f) fclose(f);
+    }
+}
+
 int main(int argc, char **argv) {
     static const struct {
         const char *name;
@@ -417,6 +447,7 @@ int main(int argc, char **argv) {
         {"spin-real", spin_real},
         {"spin-video", spin_video},
         {"spin-pause-restarts", spin_pause_restarts},
+        {"write-in-place", write_in_place},
     };
     const char *wanted = argc > 1 ? argv[1] : "";
     for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
