@@ -21222,6 +21222,8 @@ int main(int argc, char** argv) {
         g_lnch_default_settings.present_thread = g_present_thread ? 1 : 0;
         g_lnch_default_settings.vsync          = psx_vsync_to_launcher(g_video_vsync);
         g_lnch_default_settings.volume         = host_volume_get();
+        player_settings_set_defaults(player_settings_baseline(
+            fast_boot,bios_hle,bios_hle_keep_intro,resolved_audio_buffer_ms,memcard_dir));
 #endif
         PSXRecompV4::UserSettings us =
             PSXRecompV4::load_user_settings(settings_path);
