@@ -62,6 +62,7 @@ int main() {
     RecompLauncherCModProvider original{};
     original.feature_count=no_features;original.feature_get=no_feature;
     original.feature_option_get=no_option;original.feature_set_option=no_set;original.feature_enable=no_enable;
+    player_settings_set_defaults(player_settings_baseline(false,false,false,100,"cards"));
     player_settings_configure(path,player_settings_baseline(false,false,false,100,"cards"));
     const auto* provider=player_settings_provider(&original);
     assert(provider->feature_count(provider->ctx)==3);
@@ -141,6 +142,14 @@ int main() {
     bool intro=false;int audio=100;
     apply_extra_player_settings(prefs,intro,audio);
     assert(intro && audio==64 && controller_anti_deadzone==2048 && g_jogcon_ffb_invert && !g_title_select_shortcuts);
+    // A changed setting still says what the title started with.
+    for(int j=0;;++j) {
+        RecompLauncherCModOption option{};
+        assert(provider->feature_option_get(provider->ctx,kPlayerSettingsPackage,"display",j,&option));
+        if(std::strcmp(option.id,"video.antialiasing_mode")) continue;
+        assert(!std::strcmp(option.value,"fxaa_hq") && !std::strcmp(option.default_value,"off"));
+        break;
+    }
     assert(g_video_post_aa==2 && g_video_bloom==0.75f && g_video_post_shader=="filters/test.pfx");
     assert(g_video_ss_milli==1500 && g_title_ss_milli==1500 && g_title_resolution.supersample_milli==1500);
     assert(g_video_dynres && g_title_resolution.dynamic_resolution && g_title_resolution.dynamic_resolution_min==PSX_IR_SCALE(2));
