@@ -191,6 +191,29 @@ int spu_private_voice_play_owned(uint64_t owner,unsigned slot,uint32_t bank,cons
 int spu_private_voice_stop_owned(uint64_t owner,uint32_t mask);
 int spu_private_voice_volume_owned(uint64_t owner,unsigned slot,uint16_t left,uint16_t right);
 
+/* ---- Mix groups: separate volumes for what a title can tell apart ----------
+ * The SPU has no idea which voice is music and which is an effect; the game
+ * does. A trusted title hook tags each voice (and the CD input) with a group,
+ * and the player's volume for that group scales the source's own volume in the
+ * mix, reverb send included.
+ *
+ * Group 0 is untagged and always plays at its original level, so a title that
+ * tags nothing is unaffected. At 100 percent the volume is not touched at all
+ * and the output is bit-exact. Registers, envelopes, capture buffers and ENDX
+ * never see a group; the one guest-visible trace of a lowered group is the
+ * quieter echo the reverb unit stores in its own work area.
+ *
+ * A voice's tag is taken at its next KEYON (and kept for later ones), so a
+ * note that is still fading keeps its own group; now = 1 changes what already
+ * sounds, for use after a state load. Tags are not in the snapshot: retag from
+ * guest state in a savestate callback. Emulation thread, except the volumes,
+ * which any thread may set. */
+#define SPU_MIX_GROUPS 4
+int spu_set_voice_group(unsigned voice, unsigned group, int now);
+int spu_set_cd_group(unsigned group);
+int spu_set_group_volume(unsigned group, int percent);   /* group 1..3, 0..100 */
+int spu_get_group_volume(unsigned group);
+
 /* ---- Verified-enhancement shadow tap (consumed by spu_shadow.c) ---------
  *
  * Present-time, opt-in float SPU re-render. When the shadow is enabled,

@@ -348,6 +348,12 @@ uint64_t psx_mod_spu_private_voice_owner(unsigned slot);
 int psx_mod_spu_private_voice_play_owned(uint64_t owner,unsigned slot,uint32_t bank,const uint16_t regs[8],unsigned mode);
 int psx_mod_spu_private_voice_stop_owned(uint64_t owner,uint32_t mask);
 int psx_mod_spu_private_voice_volume_owned(uint64_t owner,unsigned slot,uint16_t left,uint16_t right);
+/* Separate volumes (spu.h, Mix groups): tag hardware voices and the CD input
+ * with a group 1..3 from hooks that know what each one is, and set that
+ * group's volume, 0..100, from any thread. 100 leaves the original mix exact. */
+int psx_mod_spu_voice_group(unsigned voice,unsigned group,int now);
+int psx_mod_spu_cd_group(unsigned group);
+int psx_mod_spu_group_volume(unsigned group,int percent);
 /* PsyQ LoadImage completed synchronously: texture-cache flush, GP0 A0h
  * rectangle copy of w*h 16-bit pixels from guest RAM (provenance attributed
  * per word), then GP1(04h) DMA direction CPU->GP0 for uploads the library

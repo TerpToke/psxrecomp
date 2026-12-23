@@ -4636,6 +4636,12 @@ static void sdl_audio_gain_ramp(int16_t* buf, int frames, float g0, float g1) {
     }
 }
 
+/* What the host does to the finished mix: the master volume, and silence while
+ * the player wants none from a window in the background (host_overlay.h). */
+static float host_output_gain(void) {
+    return psx_host_background_muted() ? 0.0f : (float)host_volume_get() / 100.0f;
+}
+
 /* Fade-in state: samples of rising ramp still to apply after an unmute.
  * Consumed by sdl_audio_pump across however many pump calls it spans.
  * MUST fit sdl_audio_buf (2048 frames): the fade-out tail renders this many
@@ -4745,14 +4751,16 @@ static void sdl_audio_pump(bool discard_output = false) {
         sdl_audio_gain_ramp(sdl_audio_buf, ramp, g0, g1);
         sdl_audio_fadein_left -= ramp;
     }
-    /* Host master volume (launcher / numpad +/-). Applied after fade so mute
-     * edges stay continuous and volume steps take effect immediately. */
+    /* Host master volume (launcher / numpad +/-) and background mute. Applied
+     * after fade so mute edges stay continuous. A change ramps across this one
+     * buffer, so leaving the window does not click. */
     {
-        const int vol = host_volume_get();
-        if (vol < 100) {
-            const float g = (float)vol / 100.0f;
-            sdl_audio_gain_ramp(sdl_audio_buf, frames, g, g);
-        }
+        static float s_gain = -1.0f;
+        const float gain = host_output_gain();
+        const float from = s_gain < 0.0f ? gain : s_gain;
+        if (from < 1.0f || gain < 1.0f)
+            sdl_audio_gain_ramp(sdl_audio_buf, frames, from, gain);
+        s_gain = gain;
     }
     if (legacy) {
         /* T3 tap: the exact post-fade bytes handed to the host audio queue. */
@@ -5970,7 +5978,7 @@ static void sdl_audio_update(int hard_mute_active, int turbo_sink_active) {
             if (tail > buf_cap) tail = buf_cap;
             /* An unmute ramp may still be in progress; start the down-ramp
              * from its current gain so the edge stays continuous. */
-            const float vol = (float)host_volume_get() / 100.0f;
+            const float vol = host_output_gain();
             const float g0 = (1.0f - (float)sdl_audio_fadein_left
                                      / (float)sdl_audio_fade_samples) * vol;
             sdl_audio_fadein_left = 0;
@@ -19746,6 +19754,7 @@ static void recomp_overlay_detach(void) {
 }
 
 static void host_pause_service(void) {
+    if (!g_headless) psx_host_background_update(host_hotkey_input_focused());
     if (!g_ovl_on) return;
     mh_refresh_snapshot();
     ovl_session_service();
@@ -23725,6 +23734,7 @@ session_reboot:
      * through the gated wrapper so turbo mute/sink still apply. */
     psx_set_midframe_audio_pump(sdl_audio_pump_midframe);
     spu_set_output_gate(spu_output_suppressed);
+    psx_host_background_reset();   /* a new window has not had focus yet */
     /* Establish the cycle-zero audio epoch before the first device deadline.
      * Otherwise the first D-1 quiet-prefix service becomes the epoch and shifts
      * every nominal 768-cycle sample boundary. */

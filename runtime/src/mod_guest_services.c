@@ -207,6 +207,16 @@ int psx_mod_spu_private_voice_volume_owned(uint64_t owner,unsigned slot,uint16_t
     return spu_private_voice_volume_owned(owner,slot,left,right);
 }
 
+int psx_mod_spu_voice_group(unsigned voice,unsigned group,int now) {
+    if (psx_mod_host_output_scope()) return 0;
+    return spu_set_voice_group(voice,group,now);
+}
+int psx_mod_spu_cd_group(unsigned group) {
+    if (psx_mod_host_output_scope()) return 0;
+    return spu_set_cd_group(group);
+}
+int psx_mod_spu_group_volume(unsigned group,int percent) {return spu_set_group_volume(group,percent);}
+
 int psx_mod_spu_upload(uint32_t spu_address, uint32_t guest_source,
                        uint32_t bytes, int stop_after) {
     if (psx_mod_host_output_scope()) return 0;

@@ -1976,6 +1976,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(spu_fidelity_test tests/test_spu_fidelity.c src/crc32.c)
     target_include_directories(spu_fidelity_test PRIVATE include)
     add_test(NAME spu_fidelity_test COMMAND spu_fidelity_test)
+    # Separate volumes: exact at 100 percent, and each group moves only itself.
+    add_executable(spu_mix_groups_test tests/test_spu_mix_groups.c)
+    target_include_directories(spu_mix_groups_test PRIVATE include)
+    add_test(NAME spu_mix_groups_test COMMAND spu_mix_groups_test)
     add_executable(spu_irq_enable_test tests/test_spu_irq_enable.c src/crc32.c)
     target_include_directories(spu_irq_enable_test PRIVATE include)
     add_test(NAME spu_irq_enable_test COMMAND spu_irq_enable_test)
