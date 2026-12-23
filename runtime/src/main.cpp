@@ -13480,6 +13480,9 @@ namespace {
     std::string g_lnch_netplay_game_name;
     int g_lnch_game_players = 2; /* from game.toml; lobby max_slots default */
     std::filesystem::path g_lnch_settings_path;
+#if defined(RECOMP_LAUNCHER_HAS_DEFAULT_SETTINGS)
+    RecompLauncherCSettings g_lnch_default_settings{};  /* before settings.toml */
+#endif
     std::string g_lnch_lobby_url;
     RecompLauncherCNetplayLaunch g_lnch_pending_direct_launch{};
     int g_lnch_lobby_input_delay = 6;
@@ -21209,6 +21212,17 @@ int main(int argc, char** argv) {
                 game_config_path ? std::filesystem::path(game_config_path) : std::filesystem::path{}))
             std::fprintf(stderr,"psxrecomp: legacy player settings were not preserved: %s\n",
                          preservation_error.c_str());
+#if defined(RECOMP_LAUNCHER_HAS_DEFAULT_SETTINGS)
+        /* What a fresh install starts with, read before the player's file is
+         * layered on: the launcher's "Reset to defaults" goes back to it. */
+        g_lnch_default_settings.fullscreen     = g_fullscreen;
+        g_lnch_default_settings.window_width   = g_video_win_w;
+        g_lnch_default_settings.renderer       = g_video_renderer;
+        g_lnch_default_settings.render_thread  = g_render_thread ? 1 : 0;
+        g_lnch_default_settings.present_thread = g_present_thread ? 1 : 0;
+        g_lnch_default_settings.vsync          = psx_vsync_to_launcher(g_video_vsync);
+        g_lnch_default_settings.volume         = host_volume_get();
+#endif
         PSXRecompV4::UserSettings us =
             PSXRecompV4::load_user_settings(settings_path);
         if (us.has_volume) host_volume_set(us.volume);
@@ -22118,6 +22132,9 @@ int main(int argc, char** argv) {
                 (int)rui_lang_labels.size(),
                 /*resume_netplay_room=*/0);
             gi.discs = rui_discs.empty() ? nullptr : rui_discs.data();
+#if defined(RECOMP_LAUNCHER_HAS_DEFAULT_SETTINGS)
+            gi.default_settings = &g_lnch_default_settings;
+#endif
             gi.num_discs = (int)rui_discs.size();
             launcher_boot_timing_mark("host:setup_checks_done");
 #if defined(PSX_HAS_RECOMP_NET) && defined(PSX_HAS_LOBBY_CLIENT)
@@ -24943,6 +24960,9 @@ soft_return_lobby:
             (int)rui_lang_labels.size(),
             /*resume_netplay_room=*/rui_resume_room);
         gi.discs = rui_discs.empty() ? nullptr : rui_discs.data();
+#if defined(RECOMP_LAUNCHER_HAS_DEFAULT_SETTINGS)
+        gi.default_settings = &g_lnch_default_settings;
+#endif
         gi.num_discs = (int)rui_discs.size();
 
         char rui_out_disc[1024] = {0};

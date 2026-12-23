@@ -1393,6 +1393,9 @@ int provider_feature_get(void*, int index, RecompLauncherCModFeature* out) {
     }
     out->enabled =
         state().manager.feature_enabled(package->id, feature->id) ? 1 : 0;
+#if defined(RECOMP_LAUNCHER_HAS_MOD_DEFAULT_ENABLED)
+    out->default_enabled = feature->default_enabled ? 1 : 0;
+#endif
 #if defined(RECOMP_LAUNCHER_HAS_MOD_VSYNC_OFF)
     out->forces_vsync_off =
         (feature->vsync_off ||
