@@ -25,6 +25,7 @@
 #include "psx_cycles.h"
 #include "psx_board.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +51,12 @@ static uint8_t private_modes[SPU_PRIVATE_VOICES];
 static uint64_t private_owners[SPU_PRIVATE_VOICES];
 static unsigned private_enabled;
 static inline uint16_t voice_reg(int voice,int reg);
+/* Mix groups (spu.h). Host presentation, never guest state: not in the
+ * snapshot wire, and group 0 is always at its original level. */
+static uint8_t voice_group[SPU_VOICE_COUNT];        /* what is sounding now */
+static uint8_t voice_group_next[SPU_VOICE_COUNT];   /* from the next KEYON */
+static uint8_t cd_group;
+static _Atomic int group_percent[SPU_MIX_GROUPS] = {100, 100, 100, 100};
 static uint32_t transfer_addr;
 static uint32_t key_on_count;
 static uint64_t render_frames;
@@ -198,6 +205,36 @@ int spu_bind_next_voice_bank(unsigned voice,uint32_t bank) {
     if(voice>=SPU_VOICE_COUNT || bank>=SPU_SAMPLE_BANKS ||
        (bank && !sample_banks[bank].data))return 0;
     voices[voice].pending_bank=bank;return 1;
+}
+
+int spu_set_voice_group(unsigned voice, unsigned group, int now) {
+    if (voice >= SPU_VOICE_COUNT || group >= SPU_MIX_GROUPS) return 0;
+    if (now) {
+        spu_catch_up();   /* samples owed so far belong to the old group */
+        voice_group[voice] = (uint8_t)group;
+    }
+    voice_group_next[voice] = (uint8_t)group;
+    return 1;
+}
+int spu_set_cd_group(unsigned group) {
+    if (group >= SPU_MIX_GROUPS) return 0;
+    if (group != cd_group) {
+        spu_catch_up();
+        cd_group = (uint8_t)group;
+    }
+    return 1;
+}
+int spu_set_group_volume(unsigned group, int percent) {
+    if (!group || group >= SPU_MIX_GROUPS) return 0;
+    atomic_store(&group_percent[group], percent < 0 ? 0 : percent > 100 ? 100 : percent);
+    return 1;
+}
+int spu_get_group_volume(unsigned group) {
+    return group < SPU_MIX_GROUPS ? atomic_load(&group_percent[group]) : 100;
+}
+/* 100 returns the volume untouched, so the original mix stays bit-exact. */
+static inline int16_t group_volume(int16_t volume, int percent) {
+    return percent == 100 ? volume : (int16_t)((int32_t)volume * percent / 100);
 }
 
 static void spu_event_record(uint8_t kind, int voice, uint32_t addr) {
@@ -1051,6 +1088,7 @@ static void key_on(uint32_t mask) {
         uint32_t bank=v->pending_bank;
         memset(v, 0, sizeof(*v));
         v->sample_bank=bank;
+        voice_group[i] = voice_group_next[i];
         v->active = 1;
         /* Address registers count 8-byte units but hardware ignores bit0
          * — block fetches are 16-byte aligned (DuckStation Voice::KeyOn
@@ -1177,6 +1215,9 @@ void spu_init(void) {
     memset(private_regs,0,sizeof private_regs);memset(private_modes,0,sizeof private_modes);
     memset(private_owners,0,sizeof private_owners);
     private_enabled=0;
+    memset(voice_group, 0, sizeof(voice_group));
+    memset(voice_group_next, 0, sizeof(voice_group_next));
+    cd_group = 0;
     memset(s_events, 0, sizeof(s_events));
     transfer_addr = 0;
     key_on_count = 0;
@@ -1228,8 +1269,11 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
     int cd_on    = (ctrl & 0x0001u) != 0;
     int cd_rev   = cd_on && (ctrl & 0x0004u) != 0;  /* CD reverb send needs CD enable */
     int rev_wren = (ctrl & 0x0080u) != 0;           /* reverb work-area write enable */
-    int16_t cd_vol_l = cd_input_volume(spu_regs[reg_index(0x1F801DB0u)]);
-    int16_t cd_vol_r = cd_input_volume(spu_regs[reg_index(0x1F801DB2u)]);
+    /* Group volumes scale each source's own volume, so its reverb send follows. */
+    int group_now[SPU_MIX_GROUPS];
+    for (int g = 0; g < SPU_MIX_GROUPS; g++) group_now[g] = atomic_load(&group_percent[g]);
+    int16_t cd_vol_l = group_volume(cd_input_volume(spu_regs[reg_index(0x1F801DB0u)]), group_now[cd_group]);
+    int16_t cd_vol_r = group_volume(cd_input_volume(spu_regs[reg_index(0x1F801DB2u)]), group_now[cd_group]);
     uint32_t eon = (uint32_t)spu_regs[reg_index(0x1F801D98u)]
                  | ((uint32_t)spu_regs[reg_index(0x1F801D9Au)] << 16);
 
@@ -1408,6 +1452,10 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
                     if (v == 3) v3_out = s;
                     int16_t vl = chan_volume(voice_reg(v, 0), &sweep_voice_env[v][0]);
                     int16_t vr = chan_volume(voice_reg(v, 1), &sweep_voice_env[v][1]);
+                    if (v < SPU_VOICE_COUNT) {
+                        vl = group_volume(vl, group_now[voice_group[v]]);
+                        vr = group_volume(vr, group_now[voice_group[v]]);
+                    }
                     if (s_shadow_tap_on && f < SPU_SHADOW_TAP_FRAMES) {
                         SpuShadowVoiceTap *t = &s_shadow_tap[f].voice[v];
                         /* Tap keeps its historical 1.14 volume scale. */

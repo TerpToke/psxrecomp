@@ -26,6 +26,7 @@ const PlayerSettingsPage kPlayerSettingsPages[] = {
 constexpr int kPlayerSettingsPageCount=int(sizeof kPlayerSettingsPages/sizeof kPlayerSettingsPages[0]);
 std::filesystem::path s_player_settings_path;
 std::map<std::string,std::string> s_player_setting_values;
+std::map<std::string,std::string> s_player_setting_defaults;   // before the player's own file
 std::string s_player_settings_error;
 const RecompLauncherCModProvider* s_player_settings_original=nullptr;
 RecompLauncherCModProvider s_player_settings_provider{};
@@ -102,6 +103,11 @@ void player_settings_merge(PlayerPreferences& seed) {
         if (player_setting_typed_get(current,id,value)) player_setting_typed_set(seed,id,value);
     });
 }
+/* What the title starts with before settings.toml is layered on. The launcher's
+ * "Reset to defaults" goes back to these. */
+void player_settings_set_defaults(std::map<std::string,std::string> values) {
+    s_player_setting_defaults=std::move(values);
+}
 void player_settings_configure(const std::filesystem::path& path,
                                 std::map<std::string,std::string> baseline) {
     s_player_settings_path=path;
@@ -149,6 +155,9 @@ int player_settings_option(void* context,const char* package,const char* feature
     std::snprintf(out->label,sizeof out->label,"%s",spec->label);
     std::snprintf(out->group,sizeof out->group,"%s",PSXRecompV4::player_setting_heading(*spec));
     std::snprintf(out->value,sizeof out->value,"%s",s_player_setting_values[id].c_str());
+    const auto fresh=s_player_setting_defaults.find(id);
+    if (fresh!=s_player_setting_defaults.end())
+        std::snprintf(out->default_value,sizeof out->default_value,"%s",fresh->second.c_str());
     std::snprintf(out->description,sizeof out->description,"Saved to [%s] %s. Applies next launch. Explicit command-line/environment overrides win.%s",spec->section,spec->key,
                   id=="video.fast_boot"?" Skips the boot animation only; kernel initialization and executable loading still run.":
                   id=="video.bios_hle"?" Computes supported BIOS kernel services in the host; this is separate from skipping the animation.":
