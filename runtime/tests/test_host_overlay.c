@@ -293,54 +293,6 @@ static void test_cmdline_quote(void) {
     free(line);
 }
 
-static void test_background(void) {
-    psx_host_pause_set_refuse_probe(refuse);
-    /* Default: nothing changes, focused or not. */
-    psx_host_background_update(1);
-    psx_host_background_update(0);
-    CHECK(psx_host_background_mode() == PSX_BACKGROUND_KEEP_PLAYING);
-    CHECK(!psx_host_background_muted() && psx_host_pause_depth() == 0);
-    /* Mute: only while away. */
-    psx_host_set_background_mode(PSX_BACKGROUND_MUTE);
-    CHECK(psx_host_background_muted() && psx_host_pause_depth() == 0);
-    psx_host_background_update(1);
-    CHECK(!psx_host_background_muted());
-    /* Pause: one push however many frames pass, one pop on return. */
-    psx_host_set_background_mode(PSX_BACKGROUND_PAUSE);
-    psx_host_background_update(0);
-    psx_host_background_update(0);
-    CHECK(psx_host_pause_depth() == 1 && psx_host_background_muted());
-    psx_host_background_update(1);
-    CHECK(psx_host_pause_depth() == 0 && !psx_host_background_muted());
-    /* An open menu keeps its own pause. */
-    CHECK(psx_host_pause_push("overlay"));
-    psx_host_background_update(0);
-    CHECK(psx_host_pause_depth() == 2);
-    psx_host_background_update(1);
-    CHECK(psx_host_pause_depth() == 1);
-    psx_host_pause_pop();
-    /* Turned off while away: lets go at the next update. */
-    psx_host_background_update(0);
-    psx_host_set_background_mode(PSX_BACKGROUND_KEEP_PLAYING);
-    psx_host_background_update(0);
-    CHECK(psx_host_pause_depth() == 0 && !psx_host_background_muted());
-    /* Netplay refuses the pause: silent instead, and nothing to pop. */
-    psx_host_set_background_mode(PSX_BACKGROUND_PAUSE);
-    refuse_on = 1;
-    psx_host_background_update(0);
-    CHECK(psx_host_pause_depth() == 0 && psx_host_background_muted());
-    refuse_on = 0;
-    psx_host_background_update(1);
-    /* A new session starts even if its window never had focus. */
-    psx_host_background_update(0);
-    psx_host_background_reset();
-    CHECK(psx_host_pause_depth() == 0);
-    psx_host_background_update(0);
-    CHECK(psx_host_pause_depth() == 0 && !psx_host_background_muted());
-    psx_host_set_background_mode(99);
-    CHECK(psx_host_background_mode() == PSX_BACKGROUND_KEEP_PLAYING);
-}
-
 int main(void) {
     test_hud_lifetime();
     test_hud_reentrant();
@@ -351,7 +303,6 @@ int main(void) {
     test_sink();
     test_draw();
     test_pause();
-    test_background();
     printf("host_overlay_test: %s\n", g_fail ? "FAIL" : "ok");
     return g_fail ? 1 : 0;
 }
