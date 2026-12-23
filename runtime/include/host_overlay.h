@@ -25,6 +25,25 @@ int  psx_host_pause_depth(void);
 const char *psx_host_pause_reason(void);
 void psx_host_pause_set_refuse_probe(PsxHostPauseRefuseFn fn);
 
+/* ---- Background behaviour ----------------------------------------------------
+ * What the game does while its window does not have keyboard focus (Alt+Tab, a
+ * click on another window, an exclusive fullscreen window that minimized
+ * itself). The default keeps playing, exactly as before. Set the mode from any
+ * thread; it takes effect at the next frame, or at once in a host pause.
+ *
+ * The runtime calls update with the window's focus once per frame and from the
+ * host pause loop, so Pause holds and releases an ordinary nested host pause
+ * and an open menu's own pause is left alone. Nothing happens until the window
+ * has had focus once: a game that starts behind another window still starts.
+ * Netplay refuses the pause (see above) and is muted instead. */
+enum { PSX_BACKGROUND_KEEP_PLAYING = 0, PSX_BACKGROUND_MUTE = 1, PSX_BACKGROUND_PAUSE = 2 };
+#define PSX_HOST_HAS_BACKGROUND_MODE 1
+void psx_host_set_background_mode(int mode);
+int  psx_host_background_mode(void);
+void psx_host_background_update(int focused);   /* runtime side, main thread */
+int  psx_host_background_muted(void);           /* runtime side, main thread */
+void psx_host_background_reset(void);           /* runtime side: session start */
+
 /* ---- P2: overlay draw callback ---------------------------------------------
  * Called once per presented frame by the OpenGL backend after the game image
  * and the host OSD layers are composed, before present_shot capture and the
