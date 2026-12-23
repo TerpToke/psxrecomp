@@ -13480,7 +13480,7 @@ namespace {
     std::string g_lnch_netplay_game_name;
     int g_lnch_game_players = 2; /* from game.toml; lobby max_slots default */
     std::filesystem::path g_lnch_settings_path;
-#if defined(RECOMP_LAUNCHER_HAS_DEFAULT_SETTINGS)
+#if defined(RECOMP_LAUNCHER_HAS_PSX_DEFAULT_SETTINGS)
     RecompLauncherCSettings g_lnch_default_settings{};  /* before settings.toml */
 #endif
     std::string g_lnch_lobby_url;
@@ -21212,7 +21212,7 @@ int main(int argc, char** argv) {
                 game_config_path ? std::filesystem::path(game_config_path) : std::filesystem::path{}))
             std::fprintf(stderr,"psxrecomp: legacy player settings were not preserved: %s\n",
                          preservation_error.c_str());
-#if defined(RECOMP_LAUNCHER_HAS_DEFAULT_SETTINGS)
+#if defined(RECOMP_LAUNCHER_HAS_PSX_DEFAULT_SETTINGS)
         /* What a fresh install starts with, read before the player's file is
          * layered on: the launcher's "Reset to defaults" goes back to it. */
         g_lnch_default_settings.fullscreen     = g_fullscreen;
@@ -22134,8 +22134,8 @@ int main(int argc, char** argv) {
                 (int)rui_lang_labels.size(),
                 /*resume_netplay_room=*/0);
             gi.discs = rui_discs.empty() ? nullptr : rui_discs.data();
-#if defined(RECOMP_LAUNCHER_HAS_DEFAULT_SETTINGS)
-            gi.default_settings = &g_lnch_default_settings;
+#if defined(RECOMP_LAUNCHER_HAS_PSX_DEFAULT_SETTINGS)
+            gi.psx_default_settings = &g_lnch_default_settings;
 #endif
             gi.num_discs = (int)rui_discs.size();
             launcher_boot_timing_mark("host:setup_checks_done");
@@ -24962,8 +24962,8 @@ soft_return_lobby:
             (int)rui_lang_labels.size(),
             /*resume_netplay_room=*/rui_resume_room);
         gi.discs = rui_discs.empty() ? nullptr : rui_discs.data();
-#if defined(RECOMP_LAUNCHER_HAS_DEFAULT_SETTINGS)
-        gi.default_settings = &g_lnch_default_settings;
+#if defined(RECOMP_LAUNCHER_HAS_PSX_DEFAULT_SETTINGS)
+        gi.psx_default_settings = &g_lnch_default_settings;
 #endif
         gi.num_discs = (int)rui_discs.size();
 
