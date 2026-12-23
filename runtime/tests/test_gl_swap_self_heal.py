@@ -5,6 +5,9 @@ After three swaps that block for more than 250 ms with vsync armed, the
 present path turns driver vsync off for the session. The SDL_Renderer present
 in main.cpp does this; every OpenGL swap goes through gl_window_swap, which
 must do the same and keep vsync off afterwards.
+
+A minimized window (exclusive fullscreen that lost focus) is never swapped: the
+driver's vsync wait there halved the game's speed.
 """
 
 from pathlib import Path
@@ -111,6 +114,58 @@ int main(void) {
         subprocess.run([str(exe)], check=True)
 
 
+def check_minimized(cc: str) -> None:
+    code = (body("static int gl_window_minimized(void) {") + "\n}\n" +
+            body("static void gl_window_swap(void) {") + "\n}\n")
+    prelude = r"""
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#define PSX_SDL3 1
+#define SDL_WINDOW_FULLSCREEN 1u
+#define SDL_WINDOW_HIDDEN 8u
+#define SDL_WINDOW_MINIMIZED 64u
+typedef uint64_t Uint64;
+static int window, *s_win = &window;
+static uint64_t flags, s_swap_last_tick;
+static _Atomic uint64_t s_swap_gap_ms[64];
+static int s_swap_timing, swaps, flushes, presents, heals;
+static uint64_t SDL_GetWindowFlags(int *w) { assert(w == s_win); return flags; }
+static int SDL_GL_SwapWindow(int *w) { assert(w == s_win); ++swaps; return 1; }
+static Uint64 SDL_GetPerformanceCounter(void) { return 1; }
+static Uint64 SDL_GetPerformanceFrequency(void) { return 1000; }
+static void glFlush(void) { ++flushes; }
+static void psx_video_telemetry_present(int ok) { assert(ok); ++presents; }
+static void gl_swap_self_heal(Uint64 t0) { (void)t0; ++heals; }
+"""
+    checks = r"""
+int main(void) {
+    flags = SDL_WINDOW_FULLSCREEN; gl_window_swap();
+    assert(swaps == 1 && presents == 1 && heals == 1 && flushes == 0);
+    flags |= SDL_WINDOW_MINIMIZED; gl_window_swap(); gl_window_swap();
+    assert(swaps == 1 && presents == 1 && heals == 1 && flushes == 2);
+    flags = SDL_WINDOW_FULLSCREEN; gl_window_swap();
+    assert(swaps == 2 && presents == 2 && flushes == 2);
+    /* Hidden test and headless windows keep swapping. */
+    flags = SDL_WINDOW_HIDDEN; gl_window_swap();
+    assert(swaps == 3 && flushes == 2);
+    puts("minimized window: no swap, commands flushed, resumes PASS");
+}
+"""
+    with tempfile.TemporaryDirectory() as directory:
+        folder = Path(directory)
+        source, exe = folder / "minimized.c", folder / "minimized.exe"
+        source.write_bytes((prelude + code + checks).encode())
+        if Path(cc).name.lower() in ("cl", "cl.exe", "clang-cl", "clang-cl.exe"):
+            command = [cc, "/nologo", "/std:c11", str(source), "/Fe:" + str(exe)]
+        else:
+            command = [cc, "-std=c11", str(source), "-o", str(exe)]
+        subprocess.run(command, cwd=folder, check=True)
+        subprocess.run([str(exe)], check=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cc", required=True)
@@ -142,6 +197,7 @@ def main() -> int:
     if failures:
         return 1
     check_publication(args.cc)
+    check_minimized(args.cc)
     print("gl swap self-heal: ok")
     return 0
 

@@ -9661,7 +9661,23 @@ static void gl_swap_self_heal(Uint64 t0) {
     }
 }
 
+/* A minimized window has no display to wait for, and the driver decides what a
+ * vsync swap does there. Exclusive fullscreen minimizes as soon as it loses
+ * focus (SDL's default); on a 60 Hz Windows laptop each guest frame then took
+ * a steady 33 ms or more instead of 16.7, so the game and its audio ran at
+ * half speed until the window came back. That is far below the self-heal's
+ * 250 ms. Nobody can see the picture: hand the commands to the GPU and leave
+ * the timing to the wall-clock pacer. The first swap after the window returns
+ * shows the current frame. */
+static int gl_window_minimized(void) {
+    return s_win && (SDL_GetWindowFlags(s_win) & SDL_WINDOW_MINIMIZED) != 0;
+}
+
 static void gl_window_swap(void) {
+    if (gl_window_minimized()) {
+        glFlush();
+        return;
+    }
     const Uint64 swap_t0 = SDL_GetPerformanceCounter();
 #if defined(PSX_SDL3)
     psx_video_telemetry_present(SDL_GL_SwapWindow(s_win) ? 1 : 0);

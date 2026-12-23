@@ -805,6 +805,51 @@ static int gcp_sample_fn(uint64_t seq, uint32_t *fn, int *in_exception) {
     *in_exception = (s.flags & GCP_FLAG_EXCEPTION) != 0;
     return 1;
 }
+
+/* Write one heartbeat over the last one, in place, through a handle that stays
+ * open. The file used to be replaced through a .tmp and a rename, so for the
+ * whole session a file appeared and vanished beside the game ten times a
+ * second, each with a write-through rename. One write call covers the whole
+ * record; a shorter one is padded with spaces to the length already on disk,
+ * which JSON allows, so the file never shrinks and no old tail is left. */
+static void hb_publish(char *buf, size_t n, size_t cap) {
+    static size_t on_disk = 0;
+    const size_t length = n;
+    if (n > cap) return;   /* cut off while formatting: keep the last whole one */
+    while (n < on_disk) buf[n++] = ' ';
+#ifdef _WIN32
+    static HANDLE file = INVALID_HANDLE_VALUE;
+    if (file == INVALID_HANDLE_VALUE) {
+        file = CreateFileA(HB_FILE, GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file == INVALID_HANDLE_VALUE) return;
+        n = length;
+    }
+    OVERLAPPED at = {0};   /* offset 0; the handle is synchronous */
+    DWORD wrote = 0;
+    if (!WriteFile(file, buf, (DWORD)n, &wrote, &at) || wrote != (DWORD)n) {
+        CloseHandle(file);
+        file = INVALID_HANDLE_VALUE;
+        n = 0;
+    }
+#else
+    static FILE *file = NULL;
+    if (!file) {
+        file = fopen(HB_FILE, "wb");
+        if (!file) return;
+        setvbuf(file, NULL, _IONBF, 0);
+        n = length;
+    }
+    if (fseek(file, 0, SEEK_SET) != 0 || fwrite(buf, 1, n, file) != n) {
+        fclose(file);
+        file = NULL;
+        n = 0;
+    }
+#endif
+    on_disk = n;
+}
+
 static void heartbeat_write(void) {
     /* Read at start, on the main thread. This call covers a caller that
      * samples without the thread. */
@@ -1201,23 +1246,7 @@ static void heartbeat_write(void) {
     m = snprintf(buf + n, sizeof(buf) - (size_t)n, "\n}\n");
     if (m > 0) n += m;
 
-    /* Atomic overwrite via .tmp + rename. Avoids a reader catching a
-     * mid-write file and parsing partial JSON. Cheap on Windows
-     * (MoveFileEx with REPLACE_EXISTING). */
-    char tmp_path[64];
-    snprintf(tmp_path, sizeof(tmp_path), HB_FILE ".tmp");
-
-    FILE *f = fopen(tmp_path, "wb");
-    if (!f) return;
-    fwrite(buf, 1, (size_t)n, f);
-    fclose(f);
-
-#ifdef _WIN32
-    MoveFileExA(tmp_path, HB_FILE,
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-#else
-    rename(tmp_path, HB_FILE);
-#endif
+    hb_publish(buf, (size_t)n, sizeof(buf));
 }
 
 #ifdef _WIN32
