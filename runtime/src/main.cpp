@@ -11974,6 +11974,10 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                     return ep;
                 }
             } else {
+                gl_renderer_note_vram_movie(psx_cycle_count, s_frame_count, s_fmv_timeline_epoch,
+                                            cdrom_get_stream_generation(),
+                                            cdrom_get_stream_start_lba(), cdrom_get_delivered_lba(),
+                                            (int)di.display_x, (int)di.display_y);
                 gl_renderer_present_vram((int)di.display_x, (int)di.display_y,
                                          (int)present_w, (int)h, g_video_aa ? 1 : 0,
                                          (fmv_frame || nw_pin) ? 1 : 0);

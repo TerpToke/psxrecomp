@@ -1442,7 +1442,41 @@ static void present_target_quad(GLuint tex, float tex_w, float tex_h,
                                 int lx, int ly, int lw, int lh, int v_flip,
                                 int apply_gamma, int src_scale);
 
+/* HD movies on a 15-bit display (gpu_fmv_hd_lookup_vram). Movie frames are guest
+ * uploads, so their pixels are already in s_vram and no FBO readback is needed,
+ * as long as the GPU has not drawn over them since: that is what this map holds,
+ * per FMV_TILE block. Kept only while a pack movie's stream is current. */
+#define FMV_MAP_W (FMV_VRAM_W / FMV_TILE)
+#define FMV_MAP_H (FMV_VRAM_H / FMV_TILE)
+static uint8_t s_fmv_uploaded[FMV_MAP_W * FMV_MAP_H];
+static int s_fmv_watch = 0;
+/* The timeline of the next 15-bit present, noted on the emulation thread, and
+ * the one travelling with the present being replayed. */
+typedef struct GlMovieNote { FmvHdTimeline timeline; int valid; } GlMovieNote;
+static GlMovieNote s_movie_note, s_movie_replay;
+
+static void fmv_map_note(int uploaded, int x0, int y0, int x1, int y1) {
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > FMV_VRAM_W - 1) x1 = FMV_VRAM_W - 1;
+    if (y1 > FMV_VRAM_H - 1) y1 = FMV_VRAM_H - 1;
+    if (x1 < x0 || y1 < y0) return;
+    /* An upload owns the blocks it fills; a draw takes every block it touches. */
+    const int tx0 = uploaded ? (x0 + FMV_TILE - 1) / FMV_TILE : x0 / FMV_TILE;
+    const int ty0 = uploaded ? (y0 + FMV_TILE - 1) / FMV_TILE : y0 / FMV_TILE;
+    const int tx1 = uploaded ? (x1 + 1) / FMV_TILE - 1 : x1 / FMV_TILE;
+    const int ty1 = uploaded ? (y1 + 1) / FMV_TILE - 1 : y1 / FMV_TILE;
+    if (tx1 < tx0) return;
+    for (int ty = ty0; ty <= ty1; ty++)
+        memset(s_fmv_uploaded + ty * FMV_MAP_W + tx0, uploaded, (size_t)(tx1 - tx0 + 1));
+}
+
 static void coh_record(int kind, int x0, int y0, int x1, int y1) {
+    if (s_fmv_watch) {
+        if (kind == GL_COH_UPLOAD) fmv_map_note(1, x0, y0, x1, y1);
+        else if (kind == GL_COH_FILL || kind == GL_COH_COPY || kind == GL_COH_DRAW)
+            fmv_map_note(0, x0, y0, x1, y1);
+    }
     if (PSX_HAS_DIAGNOSTIC_RINGS) {
         GlCohEvent *e = &s_coh_ring[s_coh_seq % GL_COH_RING_CAP];
         e->frame = (uint32_t)s_frame_count;
@@ -6936,6 +6970,20 @@ static void present_fmv_hd(const FmvHdImage *hd) {
     s_last_present_path = GL_PRES_CPU;
 }
 
+/* The guest state of the 15-bit present that follows. A flip is what puts a new
+ * picture on a 15-bit display: the decoder is already working on a later one. */
+void gl_renderer_note_vram_movie(uint64_t guest_cycle, uint64_t guest_frame, uint64_t guest_epoch,
+                                 uint64_t stream_generation, int stream_lba, int delivered_lba,
+                                 int disp_x, int disp_y) {
+    static int last_x = -1, last_y = -1;
+    static uint32_t flips = 0;
+    if (disp_x != last_x || disp_y != last_y) { last_x = disp_x; last_y = disp_y; flips++; }
+    const FmvHdTimeline timeline = { guest_cycle, guest_frame, guest_epoch,
+                                     stream_generation, stream_lba, delivered_lba, flips };
+    s_movie_note.timeline = timeline;
+    s_movie_note.valid = 1;
+}
+
 void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linear,
                          int force_4_3, int content_w, uint64_t guest_cycle,
                          uint64_t guest_frame, uint64_t guest_epoch,
@@ -10352,6 +10400,24 @@ static int presentation_display_unobstructed(void) {
         !s_rth_ov.px[2] && !s_rth_ov.px[3];
 }
 
+/* A 15-bit present, on the thread that owns GL: shows the HD frame instead when
+ * the display holds a frame of a pack movie. */
+static int present_vram_movie(int disp_x, int disp_y, int w, int h) {
+    GlMovieNote note = s_rth_ov.valid ? s_movie_replay : s_movie_note;
+    if (!s_rth_ov.valid) s_movie_note.valid = 0;
+    const int watch = note.valid && gpu_fmv_hd_stream_known(note.timeline.stream_lba);
+    if (watch && !s_fmv_watch) memset(s_fmv_uploaded, 0, sizeof s_fmv_uploaded);
+    s_fmv_watch = watch;
+    FmvHdImage hd;
+    if (watch && gpu_fmv_hd_lookup_vram(s_vram, s_fmv_uploaded, disp_x, disp_y, w, h,
+                                        note.timeline, &hd)) {
+        present_fmv_hd(&hd);
+        return 1;
+    }
+    if (!watch) gpu_fmv_hd_reset_tracking();
+    return 0;
+}
+
 static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
                               int force_4_3) {
     /* The crop a pass applies (transaction_begin), taken on the emulation
@@ -10372,6 +10438,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     flush_cpu_upload();
     PSTAGE(1);
     if (stereo_present(w, h)) return;
+    if (present_vram_movie(disp_x, disp_y, w, h)) return;
     int geometry_crop[4]={0},geometry_scale=1;GLuint geometry_fbo=0,geometry_tex=0;
     const int native_repeated=(s_last_present_path==GL_PRES_VRAM || s_last_present_path==GL_PRES_GEOMETRY) &&
         s_last_dx==disp_x && s_last_dy==disp_y && s_last_dw==w && s_last_dh==h;
@@ -10558,6 +10625,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
         if (rth_record_present(RTH_PRESENT_WIDE, 4, a)) return 1;
         gl_rth_acquire("present_oversize");
     }
+    gpu_fmv_hd_reset_tracking();   /* native-wide is never a movie */
     if (!s_ctx || !s_raster_ok || g_wide_w <= 0) return 0;
     GLuint fbo = 0, tex = 0;
     int wide_as = 0;
@@ -11223,15 +11291,11 @@ void gl_renderer_host_ledger(GlHostLedger *out) {
 
 void gl_renderer_present_vram(int disp_x, int disp_y, int w, int h, int linear,
                               int force_4_3) {
-    /* The 15-bit display path bypasses gl_renderer_present(). A skipped movie
-     * must not leave its HD source frame active while regular VRAM presents. */
-    gpu_fmv_hd_reset_tracking();
     present_vram_impl(disp_x, disp_y, w, h, linear, force_4_3);
     dyn_after_present();
 }
 
 int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear) {
-    gpu_fmv_hd_reset_tracking();
     int r = present_wide_fbo_impl(disp_x, disp_y, disp_h, linear);
     dyn_after_present();
     return r;
@@ -11412,6 +11476,7 @@ typedef struct RthOvHdr {
     int32_t needs_present, has, w[4], h[4];
     float   slide;
     int32_t args[8], nargs;
+    GlMovieNote movie;
 } RthOvHdr;
 
 static int rth_record_present(uint16_t op, int n, const int32_t *v) {
@@ -11434,6 +11499,8 @@ static int rth_record_present(uint16_t op, int n, const int32_t *v) {
     }
     hd.slide = psx_rewind_slide();
     hd.nargs = n;
+    if (op == RTH_PRESENT_VRAM) hd.movie = s_movie_note;
+    s_movie_note.valid = 0;
     for (int i = 0; i < n && i < 8; i++) hd.args[i] = v[i];
     size_t bytes = sizeof hd;
     for (int i = 0; i < 4; i++)
@@ -11483,6 +11550,7 @@ static void rth_present_payload(uint16_t op, const uint8_t *p) {
     memcpy(&hd, p, sizeof hd);
     const uint8_t *q = p + sizeof hd;
     memset(&s_rth_ov, 0, sizeof s_rth_ov);
+    s_movie_replay = hd.movie;
     s_rth_ov.valid = 1;
     s_rth_ov.needs_present = hd.needs_present;
     s_rth_ov.slide = hd.slide;

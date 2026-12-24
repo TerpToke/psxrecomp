@@ -1,5 +1,6 @@
 #pragma once
-/* gpu_fmv_hd -- high-definition replacement of FMV movies (24-bit MDEC frames).
+/* gpu_fmv_hd -- high-definition replacement of FMV movies (MDEC frames shown
+ * in 24-bit or 15-bit display modes).
  *
  * A pack (<exe>/fmv_hd, or PSX_FMV_HD_DIR) holds one folder per movie:
  *   index.bin   FMVHD003 header, then one sig_w x sig_h luminance signature
@@ -7,11 +8,15 @@
  *               starting sector LBA per source frame (strictly increasing);
  *   frames/NNNNNN.jpg  HD frames, `sub` per source frame (interpolation), numbered
  *               source_index * sub + k.
- * Every presented 24-bit frame's signature is matched against the pack (a local search
+ * Every presented movie frame's signature is matched against the pack (a local search
  * around the last recognised frame, then a global one); the matching HD frame, decoded
  * ahead by worker threads, is presented instead. The guest CD SetLoc range
- * selects the movie and delivered-sector intervals select its source frame
- * before matching signatures. Subframes advance only with captured
+ * selects the movie. Among its frames whose first sector has been delivered the
+ * closest signature wins; equal ones are told apart by playback order. A game that
+ * buffers ahead shows a frame well after its sectors, so the sector being delivered
+ * bounds the search and never names the frame. Signatures must come from an exact
+ * MDEC decode in the display's own depth (15-bit channels c expanded as c<<3|c>>2),
+ * so the right frame is at distance zero. Subframes advance only with captured
  * guest cycles. Unknown images and failed decodes show the native scanout. Audio, timing
  * and control (including movie skips) stay the game's own. No pack: no effect.
  */
@@ -52,13 +57,25 @@ typedef struct FmvHdTimeline {
     uint64_t stream_generation; /* CD SetLoc/seek generation */
     int32_t stream_lba;         /* SetLoc target naming the current stream */
     int32_t delivered_lba;      /* last sector delivered to guest */
-    uint32_t decode_serial;     /* guest MDEC colour-decode ordinal */
+    uint32_t decode_serial;     /* changes with the picture: guest MDEC colour-decode
+                                 * ordinal (24-bit), display flip count (15-bit) */
 } FmvHdTimeline;
 
 /* A presented 24-bit frame (32-bit BGRA, src_w x src_h, content_w useful columns or 0).
  * Returns 1 and fills *out when an HD frame replaces it. Called by the presenter. */
 int gpu_fmv_hd_lookup(const uint32_t *bgra, int src_w, int src_h, int content_w,
                       FmvHdTimeline timeline, FmvHdImage *out);
+/* The same for a 15-bit display, read from the 1024x512 VRAM words the guest
+ * uploaded. `uploaded` has one byte per FMV_TILE x FMV_TILE block (row-major):
+ * nonzero when guest uploads were the last to write all of it. A movie area with
+ * any other block is not a movie frame. */
+#define FMV_VRAM_W 1024
+#define FMV_VRAM_H 512
+#define FMV_TILE   8
+int gpu_fmv_hd_lookup_vram(const uint16_t *vram, const uint8_t *uploaded, int x, int y,
+                           int w, int h, FmvHdTimeline timeline, FmvHdImage *out);
+/* Whether a pack movie is bound to this SetLoc target: nothing to do otherwise. */
+int gpu_fmv_hd_stream_known(int32_t stream_lba);
 /* Native/non-movie scanout ends the current movie; a later match starts at
  * subframe zero even if it resembles the previous movie's first frame. */
 void gpu_fmv_hd_reset_tracking(void);
