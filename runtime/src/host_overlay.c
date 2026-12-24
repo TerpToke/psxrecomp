@@ -35,34 +35,6 @@ const char *psx_host_pause_reason(void) {
 
 void psx_host_pause_set_refuse_probe(PsxHostPauseRefuseFn fn) { s_pause_refuse = fn; }
 
-/* ---- Background behaviour -------------------------------------------------- */
-static _Atomic int s_background_mode = PSX_BACKGROUND_KEEP_PLAYING;
-static int s_background_had_focus = 0;   /* main thread, as is the rest */
-static int s_background_now = 0;
-static int s_background_paused = 0;
-
-void psx_host_set_background_mode(int mode) {
-    atomic_store(&s_background_mode, mode == PSX_BACKGROUND_MUTE || mode == PSX_BACKGROUND_PAUSE
-                                         ? mode : PSX_BACKGROUND_KEEP_PLAYING);
-}
-int psx_host_background_mode(void) { return atomic_load(&s_background_mode); }
-
-void psx_host_background_update(int focused) {
-    if (focused) s_background_had_focus = 1;
-    s_background_now = !focused && s_background_had_focus;
-    const int want = s_background_now && psx_host_background_mode() == PSX_BACKGROUND_PAUSE;
-    if (want && !s_background_paused) s_background_paused = psx_host_pause_push("background");
-    else if (!want && s_background_paused) { psx_host_pause_pop(); s_background_paused = 0; }
-}
-/* Pause also mutes: netplay refuses the pause, and the sound should go anyway. */
-int psx_host_background_muted(void) {
-    return s_background_now && psx_host_background_mode() != PSX_BACKGROUND_KEEP_PLAYING;
-}
-void psx_host_background_reset(void) {
-    if (s_background_paused) psx_host_pause_pop();
-    s_background_paused = s_background_now = s_background_had_focus = 0;
-}
-
 /* ---- P2: overlay draw callback -------------------------------------------- */
 /* Registered on the main thread, read on the render / present thread. The
  * function and its context are published together as one immutable record
