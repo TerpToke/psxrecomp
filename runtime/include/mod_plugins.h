@@ -1166,6 +1166,19 @@ int psx_mod_set_load_acceleration(uint32_t wall_clock_multiplier,
                                   uint32_t release_frames);
 
 /*
+ * Run a wait the title has verified in its own code (a memory-card check, a
+ * decompression step) without wall-clock pacing: call with 1 where the wait
+ * begins and 0 where it ends, from the emulation thread (a function-entry hook
+ * or VBlank callback). Unlike psx_mod_set_load_acceleration there is no disc
+ * detector and nothing stays on after the title lets go. Every guest VBlank,
+ * device deadline, interrupt and callback still happens in order, so guest
+ * state is what it would have been. While held, most presents are skipped and
+ * the accelerated audio is dropped. Every session starts released; a hold is
+ * ignored in netplay. Returns the resulting state (0 or 1).
+ */
+int psx_mod_hold_unpaced_wait(int active);
+
+/*
  * Select guest-visible CD timing for a game-owned loading feature. divisor
  * divides the emulated sector delay, so it IS the speed multiplier: 1 is
  * authentic timing, higher is faster, up to PSX_MOD_DISC_SPEED_MAX. Zero
