@@ -19,7 +19,7 @@ static int g_video_post_aa, g_video_ss_milli=1000, g_title_ss_milli=1000;
 static float g_video_bloom, g_video_pgxp_tolerance=0.5f, g_video_pgxp_depth_threshold=4096;
 static std::string g_video_post_shader;
 static int g_video_pgxp_tolerance_set, g_video_pgxp_position_fallback_set;
-static int g_video_pgxp_position_fallback=1,g_video_pgxp_preserve_projection;
+static int g_video_pgxp_position_fallback=1,g_video_pgxp_preserve_projection,g_video_pgxp_culling;
 static int g_video_pgxp_depth_buffer,g_video_fmv_chroma,g_video_texture_lod,g_video_aniso=1;
 static int g_video_accurate_blending,g_video_dithering=1,g_video_pgxp_color_correction,g_video_pgxp_seam;
 static int g_frame_generation_method,g_video_dynres_min=720,g_video_match_max_lines,g_video_ss_disable_at_lines;
@@ -225,6 +225,16 @@ int main() {
     assert(g_host_enh_player.at("video.texture_filtering")=="stable");
 #endif
     g_title_look.texture_filter=PSX_TEXTURE_FILTER_STABLE_WORLD;
+    /* [video] pgxp_culling is the value of a setting nobody saved: the page
+     * shows it, it arms, and a saved Off still wins. */
+    assert(player_settings_baseline(false,false,false,100,"cards").at("video.pgxp_culling")=="false");
+    g_video_pgxp_culling=1;
+    assert(player_settings_baseline(false,false,false,100,"cards").at("video.pgxp_culling")=="true");
+    auto unsaved=stable_prefs; unsaved.extra_player_settings.erase("video.pgxp_culling");
+    apply_extra_player_settings(unsaved,intro,audio); assert(g_player_pgxp_culling);
+    unsaved.extra_player_settings["video.pgxp_culling"]="false";
+    apply_extra_player_settings(unsaved,intro,audio); assert(!g_player_pgxp_culling);
+    g_video_pgxp_culling=0;
     const auto stable_baseline=player_settings_baseline(false,false,false,100,"cards");
     assert(stable_baseline.at("video.texture_filtering")=="stable");
     player_settings_configure(path,stable_baseline); // real next-launch re-read

@@ -627,6 +627,14 @@ struct RuntimeConfig {
     // over TCP (pgxp verb). docs/ENHANCEMENTS.md G1.11.
     bool                  video_pgxp_preserve_projection = false;
 
+    // pgxp_culling: the title's baseline for precise culling, the facing test
+    // (NCLIP) taking the sign of the shape PGXP draws. It changes
+    // guest-visible results, so a title sets it only after checking its own
+    // use of NCLIP and its packet headroom. The player's saved choice wins,
+    // it needs geometry correction, and netplay never arms it. Default false.
+    // docs/ENHANCEMENTS.md G1.12.
+    bool                  video_pgxp_culling = false;
+
     // PGXP renderer features (GL backend; docs/ENHANCEMENTS.md G1.14), all
     // off by default. pgxp_depth_buffer: per-vertex GTE depth with a LEQUAL
     // depth test for opaque 3D polygons (2D / unproven polygons never test

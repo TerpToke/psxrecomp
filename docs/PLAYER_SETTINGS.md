@@ -67,7 +67,8 @@ FXAA HQ, mipmaps, 16x anisotropy, chroma smoothing, and explicit PGXP vertex and
 perspective correction. Both retain 4:3, disable interpolation/frame generation,
 use accurate blending, no bloom/post shader, and a 1x supersample multiplier.
 Both set the matching player settings above, except the CRT filter, PGXP CPU
-propagation and precise culling, which keep the player's saved values.
+propagation and precise culling, which keep the player's saved values (or the
+title's `[video] pgxp_cpu_mode` / `pgxp_culling` when none is saved).
 Title-specific tuning,
 third-party features, disc-speed choices, audio, bindings and cards are retained.
 Best can increase GPU demand; every value remains adjustable. Presets make no
