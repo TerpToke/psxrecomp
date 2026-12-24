@@ -56,6 +56,10 @@ static inline uint16_t voice_reg(int voice,int reg);
 static uint8_t voice_group[SPU_VOICE_COUNT];        /* what is sounding now */
 static uint8_t voice_group_next[SPU_VOICE_COUNT];   /* from the next KEYON */
 static uint8_t cd_group;
+/* CD replacement (spu.h): heard instead of the CD input while not NULL. */
+static int16_t *cd_replacement;
+static uint32_t cd_replacement_frames;
+static uint32_t cd_replacement_at;
 static _Atomic int group_percent[SPU_MIX_GROUPS] = {100, 100, 100, 100};
 static uint32_t transfer_addr;
 static uint32_t key_on_count;
@@ -223,6 +227,29 @@ int spu_set_cd_group(unsigned group) {
         cd_group = (uint8_t)group;
     }
     return 1;
+}
+int spu_replace_cd(const int16_t* stereo, uint32_t frames) {
+    int16_t *copy = NULL;
+    if (stereo && frames) {
+        const size_t bytes = (size_t)frames * 2u * sizeof *copy;
+        copy = (int16_t *)malloc(bytes);
+        if (copy) memcpy(copy, stereo, bytes);
+    } else {
+        frames = 0;
+    }
+    if (cd_replacement || copy) spu_catch_up();   /* samples owed so far keep the old sound */
+    free(cd_replacement);
+    cd_replacement = copy;
+    cd_replacement_frames = copy ? frames : 0;
+    cd_replacement_at = 0;
+    return copy || !frames;
+}
+static void cd_replacement_pop(int16_t* left, int16_t* right) {
+    *left = *right = 0;
+    if (cd_replacement_at >= cd_replacement_frames) return;
+    *left = cd_replacement[cd_replacement_at * 2u];
+    *right = cd_replacement[cd_replacement_at * 2u + 1u];
+    cd_replacement_at++;
 }
 int spu_set_group_volume(unsigned group, int percent) {
     if (!group || group >= SPU_MIX_GROUPS) return 0;
@@ -1218,6 +1245,9 @@ void spu_init(void) {
     memset(voice_group, 0, sizeof(voice_group));
     memset(voice_group_next, 0, sizeof(voice_group_next));
     cd_group = 0;
+    free(cd_replacement);
+    cd_replacement = NULL;
+    cd_replacement_frames = cd_replacement_at = 0;
     memset(s_events, 0, sizeof(s_events));
     transfer_addr = 0;
     key_on_count = 0;
@@ -1342,9 +1372,12 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
             } else if (cd_on && cd_push_frames != 0) {
                 cd_underflow_frames++;
             }
+            int16_t heard_l = cd_l;
+            int16_t heard_r = cd_r;
+            if (cd_replacement) cd_replacement_pop(&heard_l, &heard_r);
             if (cd_on) {
-                int32_t ccl = ((int32_t)cd_l * cd_vol_l) >> 15;
-                int32_t ccr = ((int32_t)cd_r * cd_vol_r) >> 15;
+                int32_t ccl = ((int32_t)heard_l * cd_vol_l) >> 15;
+                int32_t ccr = ((int32_t)heard_r * cd_vol_r) >> 15;
                 mix_l += ccl;
                 mix_r += ccr;
                 if (cd_rev) {
@@ -1495,9 +1528,12 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
             } else if (cd_on && cd_push_frames != 0) {
                 cd_underflow_frames++;
             }
+            int16_t heard_l = cd_l;
+            int16_t heard_r = cd_r;
+            if (cd_replacement) cd_replacement_pop(&heard_l, &heard_r);
             if (cd_on) {
-                int32_t ccl = ((int32_t)cd_l * cd_vol_l) >> 15;
-                int32_t ccr = ((int32_t)cd_r * cd_vol_r) >> 15;
+                int32_t ccl = ((int32_t)heard_l * cd_vol_l) >> 15;
+                int32_t ccr = ((int32_t)heard_r * cd_vol_r) >> 15;
                 mix_l += ccl;
                 mix_r += ccr;
                 if (cd_rev) {

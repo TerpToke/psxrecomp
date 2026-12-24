@@ -18,7 +18,7 @@ void spu_shadow_process(int16_t *p,int n) {(void)p;(void)n;}
 #define CHECK(x) do {if(!(x)) {fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 
 enum { MUSIC = 1, EFFECTS = 2, VOICES = 3, FRAMES = 4096 };
-enum { WITH_MUSIC = 1, WITH_EFFECT = 2, WITH_CD = 4, WITH_REVERB = 8 };
+enum { WITH_MUSIC = 1, WITH_EFFECT = 2, WITH_CD = 4, WITH_REVERB = 8, WITH_STAND_IN = 16 };
 
 static void w16(uint32_t a, uint16_t v) { spu_write(a, v); }
 
@@ -63,7 +63,14 @@ static void play(int what, int tag, int16_t *out) {
         static int16_t cd[FRAMES * 2];
         for (int i = 0; i < FRAMES * 2; i++)
             cd[i] = (int16_t)((int)((rng = rng * 1103515245u + 12345u) >> 18) - 8192);
-        spu_cd_audio_push(cd, FRAMES);
+        if (what & WITH_STAND_IN) {   /* the same line, heard over another one on the disc */
+            static int16_t other[FRAMES * 2];
+            for (int i = 0; i < FRAMES * 2; i++) other[i] = (int16_t)(-cd[i] / 2);
+            CHECK(spu_replace_cd(cd, FRAMES));
+            spu_cd_audio_push(other, FRAMES);
+        } else {
+            spu_cd_audio_push(cd, FRAMES);
+        }
     }
     guest_cycles += (uint64_t)FRAMES * SPU_CYCLES_PER_SAMPLE;
     spu_catch_up();
@@ -83,6 +90,66 @@ static int loudest(const int16_t *s) {
 
 static int16_t a[FRAMES * 2], b[FRAMES * 2];
 #define SAME() (memcmp(a, b, sizeof a) == 0)
+
+/* The next 64 frames of a disc that plays 5000, with the CD input at 0x7FFF. */
+static void disc_plays_on(int16_t *out) {
+    static int16_t cd[64 * 2];
+    for (int i = 0; i < 64 * 2; i++) cd[i] = 5000;
+    spu_cd_audio_push(cd, 64);
+    guest_cycles += 64u * SPU_CYCLES_PER_SAMPLE;
+    spu_catch_up();
+    CHECK(spu_output_pop(out, 64) == 64);
+}
+
+/* Another sound in place of the disc's (spu.h, CD replacement). */
+static void replacement(void) {
+    /* It is mixed, sent to the reverb and scaled exactly as the disc's is. */
+    for (int reverb = 0; reverb <= WITH_REVERB; reverb += WITH_REVERB)
+        for (int percent = 0; percent <= 100; percent += 50) {
+            volumes(100, 100, percent);
+            play(WITH_MUSIC | WITH_CD | reverb, 1, a);
+            play(WITH_MUSIC | WITH_CD | WITH_STAND_IN | reverb, 1, b);
+            CHECK(SAME());
+            play(WITH_CD | reverb, 1, a);   /* the path with no voice playing */
+            play(WITH_CD | WITH_STAND_IN | reverb, 1, b);
+            CHECK(SAME());
+        }
+    volumes(100, 100, 100);
+
+    /* The guest still sees the disc: capture buffers, queue and snapshot. */
+    static int16_t out[64 * 2];
+    guest_cycles = 0;
+    spu_init();
+    w16(0x1F801D80u, 0x3FFF); w16(0x1F801D82u, 0x3FFF);
+    w16(0x1F801DB0u, 0x7FFF); w16(0x1F801DB2u, 0x7FFF);
+    w16(0x1F801DAAu, 0xC001);
+    disc_plays_on(out);
+    const int16_t disc = out[63 * 2];
+    CHECK(disc > 1000);
+    const int16_t line[4 * 2] = {-9000, 9000, -9000, 9000, -9000, 9000, -9000, 9000};
+    const uint32_t n = spu_snapshot_bytes();
+    uint8_t *before = malloc(n), *after = malloc(n);
+    CHECK(before && after);
+    spu_snapshot_write(before);
+    CHECK(spu_replace_cd(line, 4));
+    spu_snapshot_write(after);
+    CHECK(memcmp(before, after, n) == 0);
+    free(before); free(after);
+    disc_plays_on(out);
+    CHECK(out[0] < -1000 && out[1] > 1000 && out[3 * 2] < -1000);
+    for (int i = 4 * 2; i < 64 * 2; i++) CHECK(out[i] == 0);   /* over, and the disc stays unheard */
+    CHECK(cd_frame_count == 0);
+    int16_t captured;
+    memcpy(&captured, spu_ram + 70 * 2, sizeof captured);
+    CHECK(captured == 5000);
+    /* Given back, it is the disc again; a new session starts with the disc. */
+    CHECK(spu_replace_cd(NULL, 0));
+    disc_plays_on(out);
+    CHECK(out[0] == disc && out[63 * 2] == disc);
+    CHECK(spu_replace_cd(line, 4) && cd_replacement);
+    spu_init();
+    CHECK(!cd_replacement);
+}
 
 int main(void) {
     const int all = WITH_MUSIC | WITH_EFFECT | WITH_CD;
@@ -151,6 +218,7 @@ int main(void) {
     /* A new session forgets the tags and keeps the player's volumes. */
     spu_init();
     CHECK(!voice_group[6] && !cd_group && spu_get_group_volume(EFFECTS) == 20);
+    replacement();
     puts("spu mix groups: ok");
     return 0;
 }

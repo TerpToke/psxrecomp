@@ -214,6 +214,20 @@ int spu_set_cd_group(unsigned group);
 int spu_set_group_volume(unsigned group, int percent);   /* group 1..3, 0..100 */
 int spu_get_group_volume(unsigned group);
 
+/* ---- CD replacement: another sound where the disc's would be heard ---------
+ * From the call on, the mix hears `frames` stereo frames of 44.1 kHz sound in
+ * place of the CD input, then silence, until the next call. NULL or 0 frames
+ * gives the disc back. The CD volume, its enable and reverb bits and the mix
+ * group act on the replacement just as they do on the disc's sound.
+ *
+ * Presentation only: the drive keeps reading, the queue keeps draining and the
+ * capture buffers keep recording the disc's own sound, so the guest can't tell
+ * (a CD reverb send does leave the replacement's echo in the work area, as a
+ * lowered group does). Not in the snapshot: call it again, or end it, in a
+ * savestate callback. The sound is copied. Emulation thread. 0 when there is
+ * no memory for it; the disc's sound then plays on. */
+int spu_replace_cd(const int16_t* stereo, uint32_t frames);
+
 /* ---- Verified-enhancement shadow tap (consumed by spu_shadow.c) ---------
  *
  * Present-time, opt-in float SPU re-render. When the shadow is enabled,
