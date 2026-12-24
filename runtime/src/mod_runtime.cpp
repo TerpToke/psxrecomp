@@ -3657,6 +3657,24 @@ extern "C" int psx_mod_read_disc_file(const char* path, void* buffer,
     } catch (...) { return 0; }
 }
 
+extern "C" int psx_mod_read_disc_raw_sector(uint32_t lba, uint8_t sector[2352]) {
+    using namespace PSXRecompV4;
+    if (!sector) return 0;
+    try {
+        const auto& s = state();
+        const auto mount = mounted_disc_path(s);
+        if (mount.empty()) return 0;
+        if (!mod_runtime_read_disc_extent(lba, 1, sector, 2352)) {
+            PS1::ISOReader fresh;
+            PS1::ISOReader* reader = mod_disc_read_reader(mount.string(), fresh);
+            if (!reader || !reader->ReadRawSector(lba, sector)) return 0;
+        }
+        patch_committed_disc_sector(lba, 1, sector, 2352);
+        if (g_progress_hook) g_progress_hook();
+        return !s.disc_guard_failed;
+    } catch (...) { return 0; }
+}
+
 extern "C" int psx_mod_disc_file_extent(const char* path, uint32_t* lba,
                                         uint32_t* size) {
     using namespace PSXRecompV4;
