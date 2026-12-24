@@ -680,6 +680,56 @@ cleanup:
  free(wide_before);free(wide_after);free(native_before);free(native_after);
 }
 
+/* A provider that redraws the whole wide picture replaces native-wide presents
+ * only once it says so, only when it has a picture, and at the real wide size. */
+static struct { int calls,width,repeated,select; } wide_provider_test;
+static int wide_provider_test_fn(void *user,int x,int y,int width,int height,int repeated,int crop[4]) {
+ (void)user;(void)x;(void)y;
+ ++wide_provider_test.calls;wide_provider_test.width=width;wide_provider_test.repeated=repeated;
+ crop[0]=0;crop[1]=0;crop[2]=width;crop[3]=height;
+ return wide_provider_test.select && repeated;
+}
+static void verify_wide_provider(void) {
+ SDL_SetWindowSize(s_win,1280,720);gl_renderer_set_display_aspect(16,9);
+ glb_set_draw_area(0,0,319,239);glb_set_mask_bits(0,0);glb_set_semi_transparency(0,0);
+ glb_wide_configure(426,53);glb_wide_set_target(0);glb_wide_set_view(1,0,0,0);
+ glb_wide_clear(0,0,512,0x001f);
+ PsxPresentationMaterial material={0};PsxPresentationTriangle triangle={0};
+ material.semi=-1;material.clip[2]=1023;material.clip[3]=511;
+ triangle.vertices[1].x=1000;triangle.vertices[2].y=1000;
+ for(unsigned i=0;i<3;++i) {
+  triangle.vertices[i].reciprocal_z=1;
+  triangle.vertices[i].color[1]=triangle.vertices[i].color[3]=1;
+ }
+ check(psx_presentation_gpu_render(&triangle,1,&material,1),"wide provider picture rendered");
+ psx_presentation_gpu_set_provider(wide_provider_test_fn,NULL);
+ wide_provider_test.select=1;
+ gl_renderer_present_wide_fbo(0,0,240,0);gl_renderer_present_wide_fbo(0,0,240,0);
+ check(!wide_provider_test.calls && s_last_present_path==GL_PRES_WIDE,
+       "a 4:3 provider is left out of native-wide presents");
+ psx_presentation_gpu_set_wide_provider(1);
+ wide_provider_test.select=0;
+ check(gl_renderer_present_wide_fbo(0,0,240,0) && wide_provider_test.calls==1 &&
+       wide_provider_test.width==426 && wide_provider_test.repeated &&
+       s_last_present_path==GL_PRES_WIDE,"a refusing wide provider leaves the game's picture");
+ wide_provider_test.select=1;
+ check(gl_renderer_present_wide_fbo(0,0,240,0) && s_last_present_path==GL_PRES_GEOMETRY,
+       "a repeated native-wide present shows the provider's picture");
+ GlPresEvent own,theirs;
+ check(gl_renderer_pres_get(gl_renderer_pres_total()-2,&own) && gl_renderer_pres_get(gl_renderer_pres_total()-1,&theirs) &&
+       own.lx==theirs.lx && own.ly==theirs.ly && own.lw==theirs.lw && own.lh==theirs.lh,
+       "the provider's picture takes the same place in the window");
+ check(gl_renderer_present_wide_fbo(0,0,240,0) && wide_provider_test.repeated &&
+       s_last_present_path==GL_PRES_GEOMETRY,"the same picture still counts as repeated after a replacement");
+ check(gl_renderer_present_wide_fbo(0,240,240,0) && !wide_provider_test.repeated &&
+       s_last_present_path==GL_PRES_WIDE,"a new native-wide picture is not a repeat");
+ psx_presentation_gpu_set_wide_provider(0);psx_presentation_gpu_set_provider(NULL,NULL);
+ check(glGetError()==GL_NO_ERROR,"wide provider GL error");
+ glb_wide_set_view(0,0,0,0);glb_wide_disable_target();glb_wide_configure(0,0);
+ glb_set_draw_area(0,0,1023,511);gl_renderer_set_display_aspect(4,3);
+ SDL_SetWindowSize(s_win,128,128);
+}
+
 static void verify_local_split_wide(void) {
  /* Same native packets in two independent camera clips. The extra pixels
   * belong to their own camera and must not replace either canonical half. */
@@ -721,7 +771,7 @@ int main(int argc,char **argv){
  if(!gl_renderer_init_context(win))return 2;
  printf("driver=%s renderer=%s scale=%d batch=%s\n",glGetString(GL_VERSION),glGetString(GL_RENDERER),scale,gl_batch_policy_name());
  if(getenv("PSX_STOCK_PAIR_ONLY")){
-  verify_stereo_transactions();verify_local_pair_aspects();verify_wide_coop_hud();
+  verify_stereo_transactions();verify_local_pair_aspects();verify_wide_coop_hud();verify_wide_provider();
   printf("checks=%d failures=%d\n",checks,failures);
   gl_renderer_shutdown();SDL_DestroyWindow(win);SDL_Quit();return failures?1:0;
  }
@@ -836,6 +886,7 @@ int main(int argc,char **argv){
  verify_tier_batching();
  verify_stereo_transactions();
  verify_local_pair_aspects();
+ verify_wide_provider();
  verify_oversize_wide_geometry(scale);
  verify_camera_plane_clip(scale);
  /* World and UI use different origins in an anchored wide frame. Keep the

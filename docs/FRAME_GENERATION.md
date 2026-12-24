@@ -56,6 +56,12 @@ the first user: it pairs the displayed frame with the next frame the game has
 already completed (Tomba shows each ordering table one flip after drawing it),
 so no source-frame latency is added.
 
+Native-wide presents normally show the game's own picture, because a provider
+draws the canonical 4:3 rectangle. A title whose provider redraws the complete
+wide picture calls `psx_presentation_gpu_set_wide_provider(1)`. It is then
+asked at native-wide presents too, with the real wide width, and what it
+selects replaces that present (OpenGL only).
+
 Scheduling (`presentation_display_tick`): queued native records do not hold
 back an in-between. It is built as soon as its slot is armed, so its GPU work
 is queued ahead of the next native frame's, and a built image is presented at

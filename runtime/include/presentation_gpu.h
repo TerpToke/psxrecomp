@@ -68,6 +68,13 @@ typedef int (*PsxPresentationProvider)(void *user,int display_x,int display_y,
     int width,int height,int repeated,int output_crop[4]);
 void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *user);
 
+/* Opt-in for a provider that redraws the complete native-wide picture. The
+ * ordinary provider is then asked at native-wide presents too, with the real
+ * wide width, and what it selects replaces that present as it does at 4:3.
+ * Leave it off for a provider that only redraws the canonical 4:3 rectangle:
+ * native-wide then shows the game's own picture. OpenGL only. Default off. */
+void psx_presentation_gpu_set_wide_provider(int enabled);
+
 /* Optional companion to the ordinary midpoint provider. Runs on the GL owner
  * in available time before a native deadline, using the same immutable pair.
  * Return the private output version rendered for alpha, or zero on refusal.

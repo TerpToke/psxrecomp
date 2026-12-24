@@ -113,7 +113,9 @@ void psx_break(CPUState *cpu, uint32_t code, uint32_t pc) { (void)cpu; (void)cod
 int psx_break_enter_guest_vector(CPUState *cpu, uint32_t pc) {
     (void)cpu; (void)pc; abort(); /* this fixture executes no BREAK opcode */
 }
-void psx_check_interrupts(struct CPUState *cpu) { (void)cpu; }
+static int irq_checked = 1; static uint32_t irq_return;
+void psx_interpreted_instruction_check(uint32_t pc) { (void)pc; } /* execution_counts.c */
+void psx_check_interrupts(struct CPUState *cpu) { if (irq_return) cpu->pc = irq_return; }
 /* Compiled callee: records what it was entered with. */
 static uint32_t call_target, call_a0; static int call_n;
 void psx_dispatch_call(CPUState *cpu, uint32_t t, uint32_t r) {
@@ -125,7 +127,7 @@ void psx_get_freeze_diag(uint64_t *a, uint32_t *b, int *c, int *d, uint64_t *e,
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
 }
 int psx_get_in_exception(void) { return 0; }
-int psx_interrupts_checked_at_current_cycle(uint32_t pc) { (void)pc; return 1; }
+int psx_interrupts_checked_at_current_cycle(uint32_t pc) { (void)pc; return irq_checked; }
 void psx_pgxp_alu(struct CPUState *c, uint32_t i, uint32_t r, uint32_t a, uint32_t b) {
     (void)c; (void)i; (void)r; (void)a; (void)b;
 }
@@ -464,7 +466,32 @@ static void test_shared_provider(void) {
 }
 #endif
 
+/* The BIOS returns past a GTE command an interrupt landed on. The interpreter
+ * polls before running the command, so it has to resume on it. */
+static void test_irq_on_gte_command(void) {
+    CPUState cpu;
+    const uint32_t code[] = { 0x4A180001u /* RTPS */, NOP, NOP };
+    reset(&cpu);
+    put_code(CODE, code, 3);
+    irq_checked = 0;
+    irq_return = CODE + 4u;
+    cpu.pc = CODE;
+    CHECK(dirty_ram_pump_boundary(&cpu, CODE, 3) == 0 && cpu.pc == CODE,
+          "interrupt on a GTE command resumed at 0x%08X", cpu.pc);
+    irq_return = CODE + 8u;
+    cpu.pc = CODE + 4u;
+    CHECK(dirty_ram_pump_boundary(&cpu, CODE + 4u, 3) == 1 && cpu.pc == CODE + 8u,
+          "return past an ordinary instruction became 0x%08X", cpu.pc);
+    irq_return = CODE + 0x100u;
+    cpu.pc = CODE;
+    CHECK(dirty_ram_pump_boundary(&cpu, CODE, 3) == 1 && cpu.pc == CODE + 0x100u,
+          "return elsewhere became 0x%08X", cpu.pc);
+    irq_checked = 1;
+    irq_return = 0u;
+}
+
 int main(void) {
+    test_irq_on_gte_command();
     test_vertex_loop();
     test_pairs();
     test_branch_in_slot();
