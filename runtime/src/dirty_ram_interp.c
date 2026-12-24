@@ -1148,6 +1148,15 @@ static int dirty_ram_pump_boundary(CPUState *cpu, uint32_t committed_pc, int sit
         cpu->pc = committed_pc;
         g_async_rfe_fire_count++;
     }
+    /* An interrupt taken on a GTE command returns to the instruction after it:
+     * the BIOS steps over the command, because the real processor has already
+     * issued it. Here it has not run yet, so resume on it instead of losing it. */
+    const uint32_t committed_phys = committed_pc & 0x1FFFFFFFu;
+    if (dirty_ram_same_pc(cpu->pc, committed_pc + 4u) &&
+        committed_phys < 0x00800000u &&
+        (fetch_word(committed_phys) & 0xFE000000u) == 0x4A000000u) {
+        cpu->pc = committed_pc;
+    }
     if (cpu->pc != 0u && !dirty_ram_same_pc(cpu->pc, committed_pc)) {
         return 1;
     }
