@@ -2,7 +2,8 @@
  * preferences override the title baseline; later CLI/environment paths retain priority. */
 static int g_player_geometry_set=0, g_player_texture_set=0;
 static int g_player_texture_window_batching=1;
-/* PGXP page: CPU propagation (explicit only) and precise culling. */
+/* PGXP page: CPU propagation (explicit only) and precise culling (the player's
+ * value, or the title's [video] pgxp_culling when none is saved). */
 static int g_player_pgxp_cpu_set=0, g_player_pgxp_culling=0;
 static void apply_extra_player_settings(const PSXRecompV4::UserSettings& prefs,
                                       bool& keep_intro,int& audio_buffer) {
@@ -11,7 +12,7 @@ static void apply_extra_player_settings(const PSXRecompV4::UserSettings& prefs,
      * (host_enhancements.h); every session start resolves them over the
      * title's baseline. */
     psx_host_enh_player_clear();
-    g_player_pgxp_cpu_set=0; g_player_pgxp_culling=0;
+    g_player_pgxp_cpu_set=0; g_player_pgxp_culling=g_video_pgxp_culling;
     for (const auto& spec:PSXRecompV4::kExtraPlayerSettings) {
         const auto id=PSXRecompV4::player_setting_id(spec);
         auto found=prefs.extra_player_settings.find(id);
@@ -95,7 +96,7 @@ static std::map<std::string,std::string> player_settings_baseline(bool fast_boot
     values["video.rewind_depth"]=player_setting_text(PSX_HOST_ENH_REWIND_DEPTH_DEFAULT);
     values["video.rewind_interval"]=player_setting_text(PSX_HOST_ENH_REWIND_INTERVAL_DEFAULT);
     values["video.pgxp_cpu_mode"]=player_setting_flag(g_video_pgxp_cpu_mode!=0);
-    values["video.pgxp_culling"]="false";
+    values["video.pgxp_culling"]=player_setting_flag(g_video_pgxp_culling!=0);
     values["runtime.bios_hle_keep_intro"]=player_setting_flag(keep_intro!=0);
     values["audio.buffer_ms"]=player_setting_text(audio_buffer);
     values["controller.anti_deadzone"]=player_setting_text(controller_anti_deadzone);

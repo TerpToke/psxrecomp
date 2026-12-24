@@ -1328,6 +1328,7 @@ static int           g_video_pgxp_tolerance_set = 0;
 static int           g_video_pgxp_position_fallback_set = 0;
 static int           g_video_pgxp_position_fallback   = 1;
 static int           g_video_pgxp_preserve_projection = 0;
+static int           g_video_pgxp_culling = 0;   /* title baseline; the player's setting wins */
 /* PGXP renderer features (G1.14); PSX_PGXP_DEPTH / _COLOR / _SEAM override. */
 static int           g_video_pgxp_depth_buffer = 0;
 static int           g_video_fmv_chroma = 0;   /* [video] fmv_chroma_smoothing / PSX_FMV_CHROMA */
@@ -20681,6 +20682,7 @@ int main(int argc, char** argv) {
                 gc.runtime.video_pgxp_position_fallback ? 1 : 0;
             g_video_pgxp_preserve_projection =
                 gc.runtime.video_pgxp_preserve_projection ? 1 : 0;
+            g_video_pgxp_culling = gc.runtime.video_pgxp_culling ? 1 : 0;
             g_video_pgxp_mod_only = gc.runtime.video_pgxp_mod_only ? 1 : 0;
             g_video_pgxp_depth_buffer = gc.runtime.video_pgxp_depth_buffer ? 1 : 0;
             g_video_fmv_chroma = gc.runtime.video_fmv_chroma_smoothing ? 1 : 0;

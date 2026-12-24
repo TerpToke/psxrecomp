@@ -806,7 +806,7 @@ A setting left unset keeps the title's value. These are settings, not mods.
 | `[video] antialiasing_mode`, `bloom`, `post_shader` (post-processing) | Display |
 | `[audio] spu_hq` | Enhanced audio (General) |
 | `[video] geometry_correction`, `perspective_texturing` | PGXP |
-| (none; player only) PGXP CPU propagation, precise culling | PGXP (`video.pgxp_cpu_mode`, `video.pgxp_culling`) |
+| `[video] pgxp_cpu_mode`, `pgxp_culling` | PGXP CPU propagation, precise culling (PGXP) |
 
 Local rewind has no `game.toml` key; it is a player setting (General /
 Rewind, below).

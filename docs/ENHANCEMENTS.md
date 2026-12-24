@@ -1124,7 +1124,11 @@ DuckStation's "PGXP culling" with a minimal footprint.
 
 This changes guest-visible MAC0, and so the game's control flow, which is
 why it is opt-in at three levels:
-- only the mod arms it, and there is deliberately no `[video]` key for it;
+- it is off until the player's setting, a title mod or the title's
+  `[video] pgxp_culling = true` arms it. The title key is only the value of a
+  player setting nobody has saved, so a saved choice wins. Set it only after
+  checking what the title does with NCLIP results and measuring its packet
+  headroom (below);
 - a netplay session never arms it (`PSXPgxpSessionConfig.netplay`), even
   when the published netplay plan carries the mod (content negotiation,
   MOD_PACKAGES.md) and even from `PSX_PGXP_CULLING`: the shadows it reads

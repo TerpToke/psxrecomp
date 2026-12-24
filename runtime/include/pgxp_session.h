@@ -32,9 +32,10 @@
  *      mod_only ([video] pgxp_mod_only, a title that ships PGXP through its own
  *      mod) the baseline is ignored; an explicit player setting still wins.
  *
- * Precise culling changes guest-visible NCLIP results, so only the player
- * setting, a title mod or the env override arms it, and it needs geometry
- * correction. A netplay session never arms it: the shadows it reads are
+ * Precise culling changes guest-visible NCLIP results, so it is off unless the
+ * player setting, the title ([video] pgxp_culling, the value of a player
+ * setting nobody saved), a title mod or the env override arms it, and it needs
+ * geometry correction. A netplay session never arms it: the shadows it reads are
  * host-only state that a rollback load drops on one peer and not the other,
  * so the guest's NCLIP results would fork.
  */
@@ -61,7 +62,8 @@ typedef struct PSXPgxpSessionInputs {
     int mod_texture;
     int player_geometry_set, player_texture_set;
     int player_cpu_mode_set;   /* settings.toml video.pgxp_cpu_mode present */
-    int player_culling;        /* settings.toml video.pgxp_culling */
+    int player_culling;        /* settings.toml video.pgxp_culling, else the
+                                * title's [video] pgxp_culling */
 } PSXPgxpSessionInputs;
 
 typedef struct PSXPgxpSessionArm {
