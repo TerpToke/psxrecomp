@@ -138,6 +138,10 @@ void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *us
     vk_geometry_set_provider(provider,user);
 #endif
 }
+static _Atomic int s_pgpu_wide_provider;
+void psx_presentation_gpu_set_wide_provider(int enabled) {
+    atomic_store(&s_pgpu_wide_provider, enabled != 0);
+}
 uint64_t psx_presentation_gpu_output_version(void) {
     PGPU_VULKAN_RETURN(vk_geometry_output_version());
     GL_RT_SYNC("presentation_output_version");return s_pgpu_output?s_pgpu_output_version:0;
@@ -425,6 +429,9 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
         return rt_now_ns();
     presentation_display_cancel();
     return 0;
+}
+static int presentation_gpu_replaces_wide(int w) {
+    return atomic_load(&s_pgpu_wide_provider) && w<=VRAM_W;
 }
 static int presentation_gpu_wide_source(int x,int y,int w,int h,int repeated) {
     if (!s_pgpu_provider || !pgpu_available() || psx_openxr_session_active()) return 0;

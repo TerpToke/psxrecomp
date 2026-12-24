@@ -545,6 +545,7 @@ static int  rth_record_mode(void);
 static int presentation_gpu_source(int x,int y,int w,int h,int repeated,int crop[4],
     GLuint *fbo,GLuint *texture,int *scale);
 static int presentation_gpu_wide_source(int x,int y,int w,int h,int repeated);
+static int presentation_gpu_replaces_wide(int w);
 static void presentation_gpu_capture_record(const void *payload);
 static uint64_t presentation_display_tick(void *user, uint64_t now);
 static void presentation_display_cancel(void);
@@ -10586,7 +10587,18 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
      * sidecar here would duplicate one flat view and discard that pair. */
     if (s_stereo_mode == 2 && stereo_present(gpu_ws_display_width(), disp_h))
         return 1;
-    const int wide_eligible = presentation_wide_display_rate() &&
+    /* A provider that redraws the whole wide picture replaces this present,
+     * as one does at 4:3 (present_vram_impl). */
+    int geometry_crop[4] = {0}, geometry_scale = 1;
+    GLuint geometry_fbo = 0, geometry_tex = 0;
+    const int wide_provider = presentation_gpu_replaces_wide(g_wide_w);
+    const int geometry = wide_provider &&
+        presentation_gpu_source(disp_x, disp_y, g_wide_w, disp_h,
+            (s_last_present_path == GL_PRES_WIDE || s_last_present_path == GL_PRES_GEOMETRY) &&
+                s_last_dx == disp_x && s_last_dy == disp_y &&
+                s_last_dw == g_wide_w && s_last_dh == disp_h,
+            geometry_crop, &geometry_fbo, &geometry_tex, &geometry_scale);
+    const int wide_eligible = !wide_provider && presentation_wide_display_rate() &&
         g_wide_w <= VRAM_W && presentation_display_unobstructed();
     int wide_extras = 0;
     if (wide_eligible) {
@@ -10601,6 +10613,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
                                                     disp_h, repeated);
     }
     if (!s_native_surface_enabled && s_force_present_remaining <= 0 &&
+        !geometry &&
         s_last_present_path == GL_PRES_WIDE &&
         s_last_dx == disp_x && s_last_dy == disp_y &&
         s_last_dw == g_wide_w && s_last_dh == disp_h &&
@@ -10630,16 +10643,24 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
     /* The surface is allocated at its own scale (s_wide_as), the level. */
     const float wext = (wide_as > s_out_scale && s_out_scale >= 1)
                            ? (float)wide_as / (float)s_out_scale : 1.0f;
-    present_target_quad(tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
-                        0, disp_y, g_wide_w, disp_h, linear, lx, ly, lw, lh, 1, 1, s_out_scale);
-    postfx_note_source(fbo, tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
-                      0, disp_y, g_wide_w, disp_h);
-    if (!s_hiw && wide_center_is_canonical() && g_wide_w > 2 * g_wide_off)
+    if (geometry) {
+        present_target_quad(geometry_tex, (float)VRAM_W, (float)VRAM_H,
+                            geometry_crop[0], geometry_crop[1], g_wide_w, disp_h, linear,
+                            lx, ly, lw, lh, 1, 1, geometry_scale);
+        postfx_note_source(geometry_fbo, geometry_tex, (float)VRAM_W, (float)VRAM_H,
+                          geometry_crop[0], geometry_crop[1], g_wide_w, disp_h);
+    } else {
+        present_target_quad(tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
+                            0, disp_y, g_wide_w, disp_h, linear, lx, ly, lw, lh, 1, 1, s_out_scale);
+        postfx_note_source(fbo, tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
+                          0, disp_y, g_wide_w, disp_h);
+    }
+    if (!geometry && !s_hiw && wide_center_is_canonical() && g_wide_w > 2 * g_wide_off)
         postfx_note_center(s_hr_fbo, s_hr_tex, present_alloc_extent(VRAM_W, s_hr_scale),
                            present_alloc_extent(VRAM_H, s_hr_scale), disp_x, disp_y,
                            g_wide_w - 2 * g_wide_off, disp_h, g_wide_off, g_wide_w);
-    pres_record(GL_PRES_WIDE, disp_x, disp_y, g_wide_w, disp_h, lx, ly, lw, lh);
-    gpu_timeline_note(GTL_PRESENT, GTL_PATH_WIDE_FBO,
+    pres_record(geometry ? GL_PRES_GEOMETRY : GL_PRES_WIDE, disp_x, disp_y, g_wide_w, disp_h, lx, ly, lw, lh);
+    gpu_timeline_note(GTL_PRESENT, geometry ? GTL_PATH_GEOMETRY : GTL_PATH_WIDE_FBO,
                       (uint32_t)disp_x | ((uint32_t)disp_y << 16));
     hold_capture_drawable();
     latency_ring_mark(LAT_SWAP_BEGIN);
@@ -10649,7 +10670,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
     gl_perf_present_exit(1);
     present_dirty_rect(0, disp_y, VRAM_W - 1, disp_y + disp_h - 1, 0);
     present_force_consumed();
-    s_last_present_path = GL_PRES_WIDE;
+    s_last_present_path = geometry ? GL_PRES_GEOMETRY : GL_PRES_WIDE;
     s_last_dx = disp_x; s_last_dy = disp_y; s_last_dw = g_wide_w; s_last_dh = disp_h;
     coh_record(GL_COH_PRESENT, 0, disp_y, g_wide_w - 1, disp_y + disp_h - 1);
     if (wide_extras && presentation_display_unobstructed()) {
