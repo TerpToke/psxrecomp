@@ -1447,6 +1447,26 @@ extern "C" int gte_nclip_native_wide_previous_sign(int32_t native_mac0, int* sig
     return 1;
 }
 
+/* Winding of the three projected corners as they lie in front of the camera,
+ * when at least one of them was moved by the GTE's limits; else 0. */
+static int near_corner_winding(const GTEState* gte) {
+    PGXPProjection p[3];
+    bool moved = false, front = false;
+    for (unsigned i = 0; i < 3; ++i) {
+        const uint32_t word = (uint32_t)gte->SXY[i];
+        if (!pgxp_get_gte_projection(i, word, &p[i])) return 0;
+        const int x = (int16_t)(word & 0xffffu), y = (int16_t)(word >> 16);
+        moved |= p[i].z < p[i].near_z || x == -1024 || x == 1023 || y == -1024 || y == 1023;
+        front |= p[i].z > 0;
+    }
+    if (!moved || !front) return 0;
+    const double determinant =
+        (double)p[0].x * ((double)p[1].y * p[2].z - (double)p[1].z * p[2].y) -
+        (double)p[0].y * ((double)p[1].x * p[2].z - (double)p[1].z * p[2].x) +
+        (double)p[0].z * ((double)p[1].x * p[2].y - (double)p[1].y * p[2].x);
+    return (determinant > 0) - (determinant < 0);
+}
+
 void gte_nclip(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
     int32_t sx0 = static_cast<int16_t>(gte->SXY[0] & 0xFFFF);
@@ -1489,6 +1509,16 @@ void gte_nclip(GTEState* gte, uint32_t instr) {
                 }
                 pgxp_note_nclip(1, corrected);
             }
+        }
+    }
+    /* Near corners (G1.15): a corner the divider or the screen rails moved can
+     * turn the integer winding round. Cull by the shape that is drawn. */
+    if (pgxp_culling() && gpu_near_corners_active() && !s_gte_replay_sandbox &&
+        s_speculative_depth == 0 && !psx_overlay_shadow_diff_active()) {
+        const int sign = near_corner_winding(gte);
+        if (sign != 0 && sign != (out > 0) - (out < 0)) {
+            out = sign;
+            pgxp_note_nclip(1, 1);
         }
     }
     s_nclip_previous_native = s_nclip_last_native;

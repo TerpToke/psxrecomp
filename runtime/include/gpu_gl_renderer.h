@@ -612,6 +612,11 @@ uint64_t gl_renderer_wide_triangle_recovery_count(void);
 /* Exact-provenance world polygons only. Returns zero when the GPU context or
  * authority policy cannot support clipping; the caller then uses its stock path. */
 int gl_renderer_projective_supported(void);
+/* The same without a wide surface (near corners, docs/ENHANCEMENTS.md G1.15). */
+int gl_renderer_near_corners_supported(void);
+void gl_renderer_set_near_corners(int enabled);
+/* An untextured triangle, clipped like gl_renderer_draw_projected_triangle. */
+void gl_renderer_draw_projected_flat(const PSXProjectedVertex vertices[3], int shaded, int semi);
 void gl_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3],
     uint16_t texpage, uint16_t clut_x, uint16_t clut_y, int raw, int semi,
     int perspective);

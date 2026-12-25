@@ -878,6 +878,98 @@ int main(void) {
         pgxp_set_preserve_projection(0);
     }
 
+    /* --- corners averaged on the CPU keep their projection (G1.15) --------- */
+    {
+        const uint32_t a = 0x80110000u, b = 0x80110010u, m = 0x80110020u, n = 0x80110030u;
+        auto word = [](int x, int y) { return ((uint32_t)(uint16_t)y << 16) | (uint16_t)x; };
+        /* 100,40 at depth 100, and a corner behind the camera, which the
+         * hardware pins at 300,-20 */
+        const uint32_t wa = word(100, 40), wb = word(300, -20);
+        const PGXPProjection pa = {10000.0f, 4000.0f, 100.0f, 80.0f};
+        const PGXPProjection pb = {9000.0f, -2000.0f, -40.0f, 80.0f};
+        auto corner = [&](uint32_t addr, uint32_t w, const PGXPProjection *p) {
+            pgxp_gte_push_sxy((int32_t)(int16_t)w * 65536, (int32_t)(int16_t)(w >> 16) * 65536, 0, w);
+            if (p) pgxp_gte_set_projection(p);
+            psx_pgxp_cop2(nullptr, SWC2(14), w, addr);
+        };
+        /* lh / lh / addu / sra 1 / sh, as a game's splitter does it */
+        auto half = [&](uint32_t p, uint32_t q, uint32_t d, uint32_t wp, uint32_t wq, int hi) {
+            const uint32_t at = hi ? 2u : 0u, sh = hi ? 16u : 0u;
+            const uint32_t vp = (uint32_t)(int32_t)(int16_t)(wp >> sh);
+            const uint32_t vq = (uint32_t)(int32_t)(int16_t)(wq >> sh);
+            const uint32_t sum = vp + vq, mid = (uint32_t)((int32_t)sum >> 1);
+            psx_pgxp_load(nullptr, LH(4, 2), p + at, vp);
+            psx_pgxp_load(nullptr, LH(5, 3), q + at, vq);
+            psx_pgxp_alu(nullptr, ADDU(2, 3, 2), sum, vp, vq);
+            psx_pgxp_alu(nullptr, SRA(2, 2, 1), mid, sum, 1);
+            psx_pgxp_store(nullptr, SH(6, 2), d + at, mid);
+        };
+        auto split = [&](uint32_t p, uint32_t q, uint32_t d, uint32_t wp, uint32_t wq) {
+            half(p, q, d, wp, wq, 0);
+            half(p, q, d, wp, wq, 1);
+        };
+        const uint32_t wm = word(200, 10), wn = word(150, 25);
+        PGXPProjection p = {};
+        const int was = pgxp_cpu_mode();
+        pgxp_set_cpu_mode(1);
+        pgxp_set_projection_tracking(1);
+        CHECK(pgxp_near_corners() == 0);               /* default off         */
+        corner(a, wa, &pa); corner(b, wb, &pb);
+        split(a, b, m, wa, wb);
+        CHECK(pgxp_load_projection(b, wb, &p) == 1 && p.z == -40.0f);
+        CHECK(pgxp_load_projection(m, wm, &p) == 0 && !pgxp_word_is_cut_corner(m, wm));
+
+        pgxp_set_near_corners(1);
+        split(a, b, m, wa, wb);
+        CHECK(pgxp_word_is_cut_corner(m, wm) == 1 && pgxp_word_is_cut_corner(a, wa) == 0);
+        CHECK(pgxp_load_projection(m, wm, &p) == 1);
+        CHECK(p.x == 9500.0f && p.y == 1000.0f && p.z == 30.0f && p.near_z == 80.0f);
+        /* everything else still sees the average, without depth */
+        int32_t x = 0, y = 0; uint16_t sz = 1;
+        CHECK(lookup(m, wm, 200, 10, &x, &y, &sz) == PGXP_SRC_DATAFLOW);
+        CHECK(x == 200 * 65536 && y == 10 * 65536 && sz == 0);
+        /* a corner cut again */
+        split(a, m, n, wa, wm);
+        CHECK(pgxp_load_projection(n, wn, &p) == 1);
+        CHECK(p.x == 9750.0f && p.y == 2500.0f && p.z == 65.0f && p.near_z == 80.0f);
+        /* it follows a copy into the packet */
+        psx_pgxp_load(nullptr, LW(4, 7), n, wn);
+        psx_pgxp_store(nullptr, SW(6, 7), ADDR_A, wn);
+        CHECK(pgxp_load_projection(ADDR_A, wn, &p) == 1 && p.z == 65.0f);
+        CHECK(pgxp_load_projection(ADDR_A, wn ^ 1u, &p) == 0);             /* another word */
+        /* not without CPU propagation */
+        pgxp_set_cpu_mode(0);
+        CHECK(pgxp_load_projection(ADDR_A, wn, &p) == 0);
+        pgxp_set_cpu_mode(1);
+        /* one half alone, or halves of two splits, are no corner */
+        half(a, m, m, wa, wm, 0);
+        CHECK(pgxp_load_projection(m, word(150, 10), &p) == 0);
+        /* a corner without a projection has nothing to follow */
+        corner(b, wb, nullptr);
+        split(a, b, m, wa, wb);
+        CHECK(pgxp_load_projection(m, wm, &p) == 0);
+        /* X averaged with Y is no place */
+        corner(b, wb, &pb);
+        split(a, b, m, wa, wb);
+        psx_pgxp_load(nullptr, LH(4, 2), a, 100);
+        psx_pgxp_load(nullptr, LH(5, 3), a + 2, 40);
+        psx_pgxp_alu(nullptr, ADDU(2, 3, 2), 140, 100, 40);
+        psx_pgxp_alu(nullptr, SRA(2, 2, 1), 70, 140, 1);
+        psx_pgxp_store(nullptr, SH(6, 2), m, 70);
+        CHECK(pgxp_load_projection(m, word(70, 10), &p) == 0);
+        /* another use of the register ends it */
+        psx_pgxp_load(nullptr, LH(4, 2), a, 100);
+        psx_pgxp_load(nullptr, LH(5, 3), b, 300);
+        psx_pgxp_alu(nullptr, ADDIU(0, 3, 300), 300, 0, 300);
+        psx_pgxp_alu(nullptr, ADDU(2, 3, 2), 400, 100, 300);
+        psx_pgxp_alu(nullptr, SRA(2, 2, 1), 200, 400, 1);
+        psx_pgxp_store(nullptr, SH(6, 2), m, 200);
+        CHECK(pgxp_load_projection(m, word(200, 10), &p) == 0);
+        pgxp_set_near_corners(0);
+        pgxp_set_projection_tracking(0);
+        pgxp_set_cpu_mode(was);
+    }
+
     /* --- the mod request lives until the session's arming takes it -------- */
     {
         CHECK(pgxp_culling() == 0);                    /* default off         */

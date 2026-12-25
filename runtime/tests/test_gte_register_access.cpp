@@ -86,6 +86,8 @@ extern "C" int gpu_ws_precise_nclip_enabled(void) {
     return g_test_precise_nclip_enabled;
 }
 extern "C" void gpu_pgxp_rederive_enable(void) {}
+static int fixture_near_corners;
+extern "C" int gpu_near_corners_active(void) { return fixture_near_corners; }
 static int g_test_shadow_diff = 0;
 extern "C" int psx_overlay_shadow_diff_active(void) { return g_test_shadow_diff; }
 extern "C" void psx_ws_note_gte_project(int) {}
@@ -797,6 +799,21 @@ int test_saturated_nclip_keeps_architectural_result() {
     (void)gte_nclip_native_wide_sign(native,&sign);
     if (cpu.gte_ctrl[31]!=flags || cpu.gte_data[24]!=mac0)
         return fail_value("homogeneous render query leaves GTE architectural state intact",0,6,0,mac0,cpu.gte_data[24]);
+    /* Near corners (G1.15): with precise culling the game itself sees the true
+     * facing of that triangle; without either of them it sees the hardware's. */
+    pgxp_set_culling(1);
+    gte_execute(&cpu,6);
+    if ((int32_t)cpu.gte_data[24]!=native)
+        return fail_value("near corners off keeps MAC0",0,6,0,mac0,cpu.gte_data[24]);
+    fixture_near_corners=1;
+    gte_execute(&cpu,6);
+    if (cpu.gte_data[24]!=1u)
+        return fail_value("near corners take the true winding",0,6,0,1,cpu.gte_data[24]);
+    pgxp_set_culling(0);
+    gte_execute(&cpu,6);
+    if ((int32_t)cpu.gte_data[24]!=native)
+        return fail_value("near corners without culling keep MAC0",0,6,0,mac0,cpu.gte_data[24]);
+    fixture_near_corners=0;
     g_test_projective_supported=0;
     gte_execute(&cpu,6);
     if (gte_nclip_native_wide_sign((int32_t)cpu.gte_data[24],&sign))

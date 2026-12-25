@@ -522,7 +522,7 @@ enum {
     RTH_SHADED_TEX_TRI, RTH_FLAT_RECT, RTH_TEX_RECT, RTH_TEX_RECT_SCALED,
     RTH_LINE, RTH_SHADED_LINE, RTH_VRAM_WRITE, RTH_XFER_IN, RTH_AREA,
     RTH_OFFSET, RTH_WIDE_CONFIGURE, RTH_WIDE_VIEW, RTH_WIDE_TARGET,
-    RTH_WIDE_DISABLE, RTH_WIDE_CLEAR, RTH_WIDE_CLEAR_MARGINS, RTH_PROJ_TRI,
+    RTH_WIDE_DISABLE, RTH_WIDE_CLEAR, RTH_WIDE_CLEAR_MARGINS, RTH_PROJ_TRI, RTH_PROJ_FLAT,
     RTH_WIDE_RECOVERY, RTH_INTERP_SUSPENDED, RTH_PRESENT_VRAM,
     RTH_PRESENT_WIDE, RTH_STATE, RTH_PEEK, RTH_RING_CAPTURE, RTH_DYN_STEP,
     RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK,
@@ -5586,6 +5586,59 @@ int gl_renderer_projective_supported(void) {
         return s_raster_ok && s_rthm_cur && !cpu_vram_authoritative();
     return s_raster_ok && g_wide_cur && !cpu_vram_authoritative();
 }
+/* Near corners keep more of a polygon past the picture's edge, so that its cut
+ * edge is not seen (pgxp.h gpu_near_corners_set). */
+static int s_projected_wide_clip = 0;
+void gl_renderer_set_near_corners(int enabled) { s_projected_wide_clip = enabled; }
+int gl_renderer_near_corners_supported(void) {
+    return s_raster_ok && !cpu_vram_authoritative();
+}
+/* Cut a triangle at the camera and at the edges of what can be seen. */
+static int projected_clip(const PSXProjectedVertex vertices[3], PSXProjectedVertex polygon[12]) {
+    double left=s_area_x1, right=s_area_x2+1;
+    if (g_wide_cur) {
+        left=fmin(left,-wide_dx());
+        right=fmax(right,g_wide_w-wide_dx());
+    }
+    /* Neighbours that were not cut are drawn beside these polygons. A cut close
+     * to the picture adds a corner on a shared edge, and rounding it to the
+     * rasterizer's grid opens pinholes along that edge. Far out it does not show. */
+    const double margin = s_projected_wide_clip ? 2048.0 : 1.0;
+    return psx_projective_clip_triangle(vertices,polygon,
+        left-margin,right+margin,s_area_y1-margin,s_area_y2+margin);
+}
+void gl_renderer_draw_projected_flat(const PSXProjectedVertex vertices[3], int shaded, int semi) {
+    if (rth_record_mode()) {
+        uint8_t *p = (uint8_t *)rt_cmd_begin(RTH_PROJ_FLAT, rth_prim_flags(),
+                                             3u * sizeof(PSXProjectedVertex) + 8u);
+        if (p) {
+            const int32_t a[2] = { shaded, semi };
+            memcpy(p, vertices, 3u * sizeof(PSXProjectedVertex));
+            memcpy(p + 3u * sizeof(PSXProjectedVertex), a, sizeof a);
+            rt_cmd_commit();
+            return;
+        }
+        gl_rth_acquire("projected_oversize");
+    }
+    PSXProjectedVertex polygon[12];
+    const int n=projected_clip(vertices,polygon);
+    for (int k=1;k+1<n;++k) {
+        const PSXProjectedVertex v[3]={polygon[0],polygon[k],polygon[k+1]};
+        int xs[3],ys[3]; uint16_t cs[3];
+        s_pc_valid=1;
+        for (int i=0;i<3;++i) {
+            s_pc_x[i]=(float)(v[i].x/v[i].z);
+            s_pc_y[i]=(float)(v[i].y/v[i].z);
+            xs[i]=(int)floorf(s_pc_x[i]); ys[i]=(int)floorf(s_pc_y[i]);
+            const int r=(int)(v[i].r*255.0+0.5), g=(int)(v[i].g*255.0+0.5), b=(int)(v[i].b*255.0+0.5);
+            cs[i]=(uint16_t)((r>>3)|((g>>3)<<5)|((b>>3)<<10));
+        }
+        s_prim_shaded = shaded;
+        gpu_geometry(GL_TRIANGLES,xs,ys,cs,3,semi);
+        s_prim_shaded = 0;
+        precise_consumed();
+    }
+}
 void gl_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3],
     uint16_t texpage, uint16_t cx, uint16_t cy, int raw, int semi, int perspective) {
     if (rth_record_mode()) {
@@ -5601,10 +5654,7 @@ void gl_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3],
         gl_rth_acquire("projected_oversize");
     }
     PSXProjectedVertex polygon[12];
-    const double left=fmin(s_area_x1, -wide_dx())-1.0;
-    const double right=fmax(s_area_x2+1, g_wide_w-wide_dx())+1.0;
-    const int n=psx_projective_clip_triangle(vertices,polygon,
-        left,right,s_area_y1-1.0,s_area_y2+1.0);
+    const int n=projected_clip(vertices,polygon);
     int limits[4]={(int)vertices[0].u,(int)vertices[0].v,
                    (int)vertices[0].u,(int)vertices[0].v};
     for (int i=1;i<3;++i) {
@@ -12121,6 +12171,13 @@ static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
         const int32_t *a = (const int32_t *)((const uint8_t *)payload + sizeof vx);
         gl_renderer_draw_projected_triangle(vx, (uint16_t)a[0], (uint16_t)a[1], (uint16_t)a[2],
                                             a[3], a[4], a[5]);
+        break;
+    }
+    case RTH_PROJ_FLAT: {
+        PSXProjectedVertex vx[3];
+        memcpy(vx, payload, sizeof vx);
+        const int32_t *a = (const int32_t *)((const uint8_t *)payload + sizeof vx);
+        gl_renderer_draw_projected_flat(vx, a[0], a[1]);
         break;
     }
     case RTH_WIDE_RECOVERY: gl_renderer_note_wide_triangle_recovery(v[0]); break;

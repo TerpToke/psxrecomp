@@ -496,6 +496,8 @@ static void test_pgxp_title_keys() {
           "pgxp_position_fallback retains the base value before runtime resolution");
     check(!gc.runtime.video_pgxp_preserve_projection,
           "pgxp_preserve_projection defaults OFF (unchanged behaviour)");
+    check(!gc.runtime.video_pgxp_near_corners,
+          "pgxp_near_corners defaults OFF (unchanged behaviour)");
     check(!gc.runtime.video_pgxp_culling,
           "pgxp_culling defaults OFF (unchanged behaviour)");
     check(!gc.runtime.video_pgxp_mod_only,
@@ -545,6 +547,7 @@ static void test_pgxp_title_keys() {
         "pgxp_position_fallback = false\n"
         "pgxp_preserve_projection = true\n"
         "pgxp_culling = true\n"
+        "pgxp_near_corners = true\n"
         "pgxp_mod_only = true\n");
     gc = PSXRecompV4::load_game_config(p);
     check(gc.runtime.video_pgxp_mod_only, "pgxp_mod_only = true is honoured");
@@ -556,6 +559,7 @@ static void test_pgxp_title_keys() {
           "pgxp_position_fallback = false is honoured");
     check(gc.runtime.video_pgxp_preserve_projection,
           "pgxp_preserve_projection = true is honoured");
+    check(gc.runtime.video_pgxp_near_corners, "pgxp_near_corners = true is honoured");
     check(gc.runtime.video_pgxp_culling, "pgxp_culling = true is honoured");
     check(!gc.runtime.video_geometry_correction &&
           !gc.runtime.video_perspective_texturing,

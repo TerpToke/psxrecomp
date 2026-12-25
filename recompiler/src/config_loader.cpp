@@ -1048,6 +1048,8 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
         if (video.contains("pgxp_culling")) {
             rt.video_pgxp_culling = toml::find<bool>(video, "pgxp_culling");
         }
+        if (video.contains("pgxp_near_corners"))
+            rt.video_pgxp_near_corners = toml::find<bool>(video, "pgxp_near_corners");
         if (video.contains("fmv_chroma_smoothing"))
             rt.video_fmv_chroma_smoothing = toml::find<bool>(video, "fmv_chroma_smoothing");
         if (video.contains("texture_lod")) {
