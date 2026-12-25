@@ -1215,6 +1215,21 @@ int test_fine_matrix() {
     psx_mod_fine_matrix_changed();
     PSXRecomp::GTE::gte_rtps_internal(&again, again.V0, true);
     if (g_fine_asked != 3) return fail_value("fine matrix asked again after a change",0,0,0,3,g_fine_asked);
+    /* The tracked projection keeps the fractions too, and only then. */
+    const int old_tracking = pgxp_projection_tracking();
+    pgxp_set_projection_tracking(1);
+    PGXPProjection p{};
+    GTEState kept = base;
+    PSXRecomp::GTE::gte_rtps_internal(&kept, kept.V0, true);
+    if (!pgxp_get_gte_projection(2, (uint32_t)kept.SXY[2], &p) || p.z != 303.25f ||
+        p.x != 256.f * 303.25f + 11.5f * 320.f || p.y != 120.f * 303.25f + 22.f * 320.f)
+        return fail_value("tracked projection follows the fine matrix",0,0,0,303,(uint32_t)p.z);
+    psx_mod_set_fine_matrix(nullptr);
+    kept = base;
+    PSXRecomp::GTE::gte_rtps_internal(&kept, kept.V0, true);
+    if (!pgxp_get_gte_projection(2, (uint32_t)kept.SXY[2], &p) || p.z != 303.f || p.x != 256.f * 303.f + 11.f * 320.f)
+        return fail_value("tracked projection in whole units without one",0,0,0,303,(uint32_t)p.z);
+    pgxp_set_projection_tracking(old_tracking);
     psx_mod_set_fine_matrix(nullptr);
     PSXRecomp::GTE::gte_rtps_internal(&left_plain, left_plain.V0, true);
     PSXRecomp::GTE::gte_rtps_internal(&after, after.V0, true);

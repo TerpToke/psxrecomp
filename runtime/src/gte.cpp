@@ -1258,16 +1258,19 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
         pgxp_gte_push_sxy(px16, py16, gte->SZ[3], (uint32_t)gte->SXY[2]);
         if (unclamped_projection) pgxp_gte_mark_unclamped((uint32_t)(mac3 >> 12));
         if (!proj_override && pgxp_projection_tracking() && shift == 12 && !lm) {
-            const double z = (double)(mac3 >> 12);
+            /* A fine matrix places the corner between whole units: keep that. */
+            const double camera_x = fine ? mac1 / 4096.0 : (double)gte->MAC1;
+            const double camera_y = fine ? mac2 / 4096.0 : (double)gte->MAC2;
+            const double z = fine ? mac3 / 4096.0 : (double)(mac3 >> 12);
             const double h_proj = (double)gte_h_scaled(gte);
-            double hx = (double)gte->MAC1 * h_proj;
+            double hx = camera_x * h_proj;
             if (do_squash) hx = hx * s_ws_xnum / s_ws_xden;
             else if (s_ws_dome_on && s_ws_dome_num != s_ws_dome_den &&
                      !gpu_ws_present_native_43() && gte->SZ[3] >= s_ws_far_threshold)
                 hx = hx * s_ws_dome_num / s_ws_dome_den;
             PGXPProjection projection = {
                 (float)(gte->OFX / 65536.0 * z + hx),
-                (float)(gte->OFY / 65536.0 * z + (double)gte->MAC2 * h_proj),
+                (float)(gte->OFY / 65536.0 * z + camera_y * h_proj),
                 (float)z, (float)h_proj / 2.0f};
             pgxp_gte_set_projection(&projection);
         }
