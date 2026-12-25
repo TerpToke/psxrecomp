@@ -1618,6 +1618,10 @@ int main(int argc, char** argv) {
     check(!psx_mod_read_disc_file("S0/MISSING.NSF",nullptr,0,&bytes) && bytes==0,"missing file explicit");
     check(!psx_mod_read_disc_file("S0",nullptr,0,&bytes),"directory rejected");
     {
+        std::array<uint8_t,2352> sector{};
+        check(!psx_mod_read_disc_raw_sector(22,sector.data()),"an ISO has no raw sectors to give");
+    }
+    {
         int ready = 99;
         psx_mod_set_disc_request_provider(test_disc_request);
         check(mod_runtime_disc_request(&ready) == 0 && ready == 0,
@@ -1698,6 +1702,15 @@ int main(int argc, char** argv) {
     check(PSXRecompV4::mod_runtime_commit(raw_path,&error),"reader mount raw disc");
     check(psx_mod_read_disc_file("S0/LEVEL.NSF",result.data(),(uint32_t)result.size(),&bytes) &&
           std::equal(result.begin(),result.end(),iso.begin()+22*2048),"raw and ISO reads identical");
+    {
+        std::array<uint8_t,2352> sector{};
+        uint32_t lba=0;
+        check(psx_mod_disc_file_extent("S0/LEVEL.NSF",&lba,&bytes) && lba==22 &&
+              psx_mod_read_disc_raw_sector(lba,sector.data()) &&
+              std::equal(sector.begin(),sector.end(),raw_iso.begin()+22*2352),"a whole raw sector");
+        check(!psx_mod_read_disc_raw_sector(24,sector.data()),"a raw sector past the end is refused");
+        check(!psx_mod_read_disc_raw_sector(lba,nullptr),"a raw sector needs somewhere to go");
+    }
     {
         const auto folder=root/"prepared-overlay";
         const auto pack_path=folder/"local.pack";
