@@ -781,6 +781,12 @@ selects uncapped host speed. A zero-frame release stops acceleration as soon as
 the sustained-load predicate clears, which is appropriate for timing-sensitive
 or speedrun-oriented packages.
 
+`psx_mod_hold_unpaced_wait(active)` is the same host-only pacing for a wait the
+title has verified in its own code, such as a memory-card check. There is no
+detector: the title calls it with 1 where the wait begins and 0 where it ends,
+so every other load keeps its authentic pace. The hold is released at every
+session start and ignored in netplay.
+
 `psx_mod_set_draw_distance_clamp(enabled)` switches the title's
 `[[draw_distance.clamp]]` sites (docs/config_schema.md) on for the session: a
 far primitive the game would drop past the end of its ordering table is kept

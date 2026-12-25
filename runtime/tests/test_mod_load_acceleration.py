@@ -87,4 +87,16 @@ assert "psx_game_address_in_text(addr) && psx_game_text_native_ok(addr)" in FNTR
 assert "mode_reg & 0x48u" in CDROM
 assert "if (xa_stream_active || (mode_reg & 0x68u)) return delay;" not in CDROM
 
+# A title-held wait: released at every session start, never honoured in netplay
+# or a selfcheck resim, always unpaced, and its accelerated audio is dropped.
+assert "int psx_mod_hold_unpaced_wait(int active);" in HEADER
+assert disc_reset + "\n        g_mod_unpaced_wait = 0;" in MAIN
+assert """g_mod_unpaced_wait && !psx_netplay_active() &&
+                                  !psx_selfcheck_resim_active();
+    if (mod_unpaced_wait)
+        turbo_loads_active = 1;""" in MAIN
+assert "if (!mod_unpaced_wait && g_turbo_load_wall_multiplier >= 2 &&" in MAIN
+assert """g_turbo_audio_sink_enabled) ||
+            mod_unpaced_wait;""" in MAIN
+
 print("mod-owned load acceleration guard passed")

@@ -1646,6 +1646,7 @@ static uint32_t      g_mod_native_vblank_fps = 0;
 /* Activation-time request. -1 means no enabled mod owns load acceleration. */
 static int           g_mod_load_wall_multiplier = -1;
 static int           g_mod_load_release_frames = -1;
+static int           g_mod_unpaced_wait = 0;   /* psx_mod_hold_unpaced_wait */
 static int           g_mod_disc_speed_divisor = -1;
 static int           g_mod_disc_instant_rate = -1;
 
@@ -2028,6 +2029,11 @@ extern "C" int psx_mod_set_load_acceleration(
     g_mod_load_wall_multiplier = (int)wall_clock_multiplier;
     g_mod_load_release_frames = (int)release_frames;
     return 1;
+}
+
+extern "C" int psx_mod_hold_unpaced_wait(int active) {
+    g_mod_unpaced_wait = active ? 1 : 0;
+    return g_mod_unpaced_wait;
 }
 
 extern "C" int psx_mod_set_disc_speed(
@@ -11388,6 +11394,11 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * old fast_boot snapshot restore; all guest timing is authentic. */
     if (psx_bios_hle_boot_turbo_active())
         turbo_loads_active = 1;
+    /* A wait the title verified in its own code and is holding right now. */
+    const bool mod_unpaced_wait = g_mod_unpaced_wait && !psx_netplay_active() &&
+                                  !psx_selfcheck_resim_active();
+    if (mod_unpaced_wait)
+        turbo_loads_active = 1;
     probe_turbo = turbo_loads_active;
     turbo_loads_set_engaged(turbo_loads_active);
 
@@ -11470,7 +11481,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         const int accelerated_audio_sink = (psx_audio_sync_enabled() &&
             (psx_bios_hle_boot_turbo_active() ||
              (manual_turbo_requested && manual_fast_forward_multiplier() != 1.0))) ||
-            (turbo_loads_active && g_turbo_audio_sink_enabled);
+            (turbo_loads_active && g_turbo_audio_sink_enabled) ||
+            mod_unpaced_wait;
         const int catchup_audio_sink = sdl_audio_catchup_sink(
             accelerated_audio_sink || fmv_skip_active);
         sdl_audio_update(fmv_skip_active, accelerated_audio_sink || catchup_audio_sink);
@@ -11588,7 +11600,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * legacy unpaced host-speed path. Pace every simulated guest frame at
          * the divided period; the presentation skip below remains independent
          * so rendering cost does not distort the selected multiplier. */
-        if (g_turbo_load_wall_multiplier >= 2 &&
+        if (!mod_unpaced_wait && g_turbo_load_wall_multiplier >= 2 &&
             g_frame_period_ms > 0.0) {
             uint64_t perf_start = runtime_perf_section_begin();
             frame_pacer_wait(
@@ -22738,6 +22750,7 @@ int main(int argc, char** argv) {
         g_mod_load_release_frames = -1;
         g_mod_disc_speed_divisor = -1;
         g_mod_disc_instant_rate = -1;
+        g_mod_unpaced_wait = 0;
         g_turbo_audio_sink_enabled = g_turbo_audio_sink_config_enabled;
         g_turbo_load_wall_multiplier = 0;
         g_turbo_load_release_frames = TURBO_LOADS_RELEASE_FRAMES;
