@@ -995,6 +995,37 @@ static int32_t gte_h_scaled(const GTEState* gte) {
 }
 
 // ---------------------------------------------------------------------------
+// Fine matrices (psx_mod_set_fine_matrix, mod_plugins.h): a title's unrounded
+// version of the rotation and translation a vertex is projected with. The
+// title is asked once per matrix, not once per vertex.
+// ---------------------------------------------------------------------------
+static PSXModFineMatrixFn s_fine_matrix_fn;
+static struct {
+    bool asked, found;
+    int16_t rotation[9];
+    int32_t translation[3];
+    double matrix[12];
+} s_fine;
+
+extern "C" void psx_mod_set_fine_matrix(PSXModFineMatrixFn fn) {
+    s_fine_matrix_fn = fn;
+    s_fine.asked = false;
+}
+extern "C" void psx_mod_fine_matrix_changed(void) { s_fine.asked = false; }
+
+static const double *gte_fine_matrix(const GTEState *gte) {
+    static_assert(sizeof gte->RT == sizeof s_fine.rotation, "row-major 3x3");
+    if (!s_fine.asked || std::memcmp(gte->RT, s_fine.rotation, sizeof s_fine.rotation) ||
+        std::memcmp(gte->TR, s_fine.translation, sizeof s_fine.translation)) {
+        std::memcpy(s_fine.rotation, gte->RT, sizeof s_fine.rotation);
+        std::memcpy(s_fine.translation, gte->TR, sizeof s_fine.translation);
+        s_fine.asked = true;
+        s_fine.found = s_fine_matrix_fn(s_fine.rotation, s_fine.translation, s_fine.matrix) != 0;
+    }
+    return s_fine.found ? s_fine.matrix : nullptr;
+}
+
+// ---------------------------------------------------------------------------
 // RTPS — Perspective Transformation (internal, operates on given vertex V)
 //
 // PSX-SPX geometrytransformationenginegte, "COP2 0180001h - 15 Cycles - RTPS":
@@ -1021,6 +1052,15 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
     int64_t mac1 = dot(0, 1);
     int64_t mac2 = dot(1, 2);
     int64_t mac3 = dot(2, 3);
+    /* A render view has its own idea of the camera. */
+    const double *fine = s_fine_matrix_fn && !s_render_pose.struct_size ? gte_fine_matrix(gte) : nullptr;
+    if (fine) {
+        int64_t mac[3];
+        for (int row = 0; row < 3; ++row)
+            mac[row] = std::llround(fine[row * 3] * V[0] + fine[row * 3 + 1] * V[1] + fine[row * 3 + 2] * V[2] +
+                                    fine[9 + row] * 4096.0);
+        mac1 = mac[0]; mac2 = mac[1]; mac3 = mac[2];
+    }
     const int64_t render_source[3] = {mac1, mac2, mac3};
     if (s_render_rotate) {
         const int64_t v[3] = {mac1, mac2, mac3};
@@ -1126,6 +1166,15 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
     }
     int64_t sx16 = gte->OFX + xterm;
     int64_t sy16 = gte->OFY + (int64_t)gte->IR2 * h_div_sz;
+    /* The fine matrix's fractions would be lost again in IR1, IR2 and SZ3. Where
+     * those and the division hold the true values but for rounding, divide the
+     * unrounded ones. */
+    if (fine && shift == 12 && (mac1 >> 12) == gte->IR1 && (mac2 >> 12) == gte->IR2 &&
+        (mac3 >> 12) == gte->SZ[3] && gte_h_scaled(gte) < 2 * (int32_t)gte->SZ[3]) {
+        const double scale = (double)gte_h_scaled(gte) * 65536.0 / (double)mac3;
+        sx16 = gte->OFX + (int64_t)std::floor((double)mac1 * scale * (double)x_num / (double)x_den);
+        sy16 = gte->OFY + (int64_t)std::floor((double)mac2 * scale);
+    }
     /* Render-view projection override (psx_mod_render_view, projection=1).
      * Only reachable inside a render-pass sandbox (set/restored by render_pass.c,
      * rolled back with the GTE state), so no guest-visible state outside the

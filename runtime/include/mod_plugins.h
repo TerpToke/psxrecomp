@@ -1503,6 +1503,25 @@ int psx_mod_set_local_mouse_persistent_capture(int enabled);
 int psx_mod_set_local_mouse_capture_across_transitions(int enabled);
 
 /*
+ * Fine matrices. A game composes its view and model matrices in 4.12 numbers
+ * and whole-unit translations, so everything it draws steps by whole units as
+ * the camera moves. A title that knows the unrounded product can hand it to the
+ * geometry unit: while a function is set, RTPS and RTPT ask it for the matrix
+ * they were given (rotation row by row, 4096 = 1). It returns 1 and fills
+ * `fine` (the same nine numbers and the translation in units, unrounded), or 0
+ * to leave that matrix as it is. The vertex is then projected from the fine
+ * matrix, so MAC, IR, SZ and SXY all change by the rounding it removes.
+ *
+ * Those are guest registers. Set it only while the game draws, and clear it
+ * (NULL) before game logic can project something. It is asked once per matrix;
+ * call psx_mod_fine_matrix_changed when an answer it gave no longer holds.
+ * Render-view passes (psx_mod_render_view) ignore it. Emulation thread only.
+ */
+typedef int (*PSXModFineMatrixFn)(const int16_t rotation[9], const int32_t translation[3], double fine[12]);
+void psx_mod_set_fine_matrix(PSXModFineMatrixFn fn);
+void psx_mod_fine_matrix_changed(void);
+
+/*
  * Register a C plugin before main() on the compilers supported by the runtime.
  * The registry itself uses function-local initialization, so constructor order
  * between game sources and the framework is safe.

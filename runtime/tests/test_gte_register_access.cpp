@@ -1167,6 +1167,46 @@ int test_precision_speculative_transaction() {
     return 0;
 }
 
+int g_fine_asked = 0;
+/* Half a unit right of and a quarter unit behind the matrix it is asked for. */
+int fine_half_unit(const int16_t rotation[9], const int32_t translation[3], double fine[12]) {
+    ++g_fine_asked;
+    if (translation[0] < 0) return 0;
+    for (int i = 0; i < 9; ++i) fine[i] = rotation[i];
+    fine[9] = translation[0] + 0.5; fine[10] = translation[1]; fine[11] = translation[2] + 0.25;
+    return 1;
+}
+
+int test_fine_matrix() {
+    GTEState base;
+    base.RT[0][0] = base.RT[1][1] = base.RT[2][2] = 4096;
+    base.TR[0] = 10; base.TR[1] = 20; base.TR[2] = 300;
+    base.V0[0] = 1; base.V0[1] = 2; base.V0[2] = 3;
+    base.H = 320; base.OFX = 256 << 16; base.OFY = 120 << 16;
+    GTEState plain = base, fine = base, again = base, left = base, after = base;
+    PSXRecomp::GTE::gte_rtps_internal(&plain, plain.V0, true);
+    psx_mod_set_fine_matrix(fine_half_unit);
+    PSXRecomp::GTE::gte_rtps_internal(&fine, fine.V0, true);
+    PSXRecomp::GTE::gte_rtps_internal(&again, again.V0, true);
+    if (g_fine_asked != 1) return fail_value("fine matrix asked once per matrix",0,0,0,1,g_fine_asked);
+    /* 11.5 * 320 / 303.25 = 12.13, 22 * 320 / 303.25 = 23.2 */
+    if (fine.MAC1 != 11 || fine.SZ[3] != 303 || (int16_t)fine.SXY[2] != 256 + 12 || (int16_t)(fine.SXY[2] >> 16) != 120 + 23)
+        return fail_value("projects from the fine matrix",0,0,0,268,fine.SXY[2] & 65535);
+    if (fine.TR[0] != 10 || again.SXY[2] != fine.SXY[2]) return fail_value("matrix registers untouched",0,0,0,10,fine.TR[0]);
+    left.TR[0] = -10; GTEState left_plain = left;
+    PSXRecomp::GTE::gte_rtps_internal(&left, left.V0, true);
+    psx_mod_fine_matrix_changed();
+    PSXRecomp::GTE::gte_rtps_internal(&again, again.V0, true);
+    if (g_fine_asked != 3) return fail_value("fine matrix asked again after a change",0,0,0,3,g_fine_asked);
+    psx_mod_set_fine_matrix(nullptr);
+    PSXRecomp::GTE::gte_rtps_internal(&left_plain, left_plain.V0, true);
+    PSXRecomp::GTE::gte_rtps_internal(&after, after.V0, true);
+    if (left.SXY[2] != left_plain.SXY[2]) return fail_value("a refused matrix stays as it is",0,0,0,left_plain.SXY[2],left.SXY[2]);
+    if (after.SXY[2] != plain.SXY[2] || after.MAC1 != plain.MAC1) return fail_value("off again",0,0,0,plain.SXY[2],after.SXY[2]);
+    std::puts("PASS: fine matrix");
+    return 0;
+}
+
 int test_render_pose() {
     PSXModRenderView pose = {};
     pose.struct_size = sizeof pose;
@@ -1494,6 +1534,7 @@ int main() {
     if (int rc = test_pgxp_culling()) return rc;
     if (int rc = test_render_view_parallax()) return rc;
     if (int rc = test_render_pose()) return rc;
+    if (int rc = test_fine_matrix()) return rc;
     /* Signed host projection spans the camera plane without changing any
      * architectural register, including unsigned SZ and divider/screen flags. */
     pgxp_set_enabled(1);
