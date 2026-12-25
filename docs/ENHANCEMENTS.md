@@ -1610,3 +1610,19 @@ relocated receipts and rollback including a page created during a checkpoint.
 The existing PGXP propagation fixture still passes. The rebuilt title now
 records actual dataflow hits and perspective-corrected triangles. These are
 coverage checks; broader visible texture/geometry quality remains owner-reviewed.
+
+## G2 — Fine matrices: a title's unrounded view for the geometry unit (2026-12-25)
+
+PGXP keeps the fractions of a corner after the matrix. The matrix itself is still 4.12 numbers and a
+whole-unit translation, composed by the game once per model part, so with a moving camera every part
+steps by whole units in its own rhythm. Near the camera one unit is several pixels at 4K.
+
+A title that knows its camera without rounding can hand over the unrounded product:
+`psx_mod_set_fine_matrix(fn)` in `mod_plugins.h`. RTPS and RTPT ask `fn` once per matrix and, where it
+answers, take MAC, IR, SZ and SXY from the fine matrix; where IR, SZ and the division are not
+saturated the division uses the fractions too. The PGXP shadow follows, because it is made from the
+same result. Without a function set nothing changes.
+
+The results are guest registers, so a title sets it only while the game draws and clears it before
+logic runs. Render-view passes ignore it. `test_fine_matrix` in
+`runtime/tests/test_gte_register_access.cpp` covers it. First user: Jersey Devil's Smooth camera.
