@@ -86,6 +86,8 @@ extern "C" int gpu_ws_precise_nclip_enabled(void) {
     return g_test_precise_nclip_enabled;
 }
 extern "C" void gpu_pgxp_rederive_enable(void) {}
+static int fixture_near_corners;
+extern "C" int gpu_near_corners_active(void) { return fixture_near_corners; }
 static int g_test_shadow_diff = 0;
 extern "C" int psx_overlay_shadow_diff_active(void) { return g_test_shadow_diff; }
 extern "C" void psx_ws_note_gte_project(int) {}
@@ -797,6 +799,21 @@ int test_saturated_nclip_keeps_architectural_result() {
     (void)gte_nclip_native_wide_sign(native,&sign);
     if (cpu.gte_ctrl[31]!=flags || cpu.gte_data[24]!=mac0)
         return fail_value("homogeneous render query leaves GTE architectural state intact",0,6,0,mac0,cpu.gte_data[24]);
+    /* Near corners (G1.15): with precise culling the game itself sees the true
+     * facing of that triangle; without either of them it sees the hardware's. */
+    pgxp_set_culling(1);
+    gte_execute(&cpu,6);
+    if ((int32_t)cpu.gte_data[24]!=native)
+        return fail_value("near corners off keeps MAC0",0,6,0,mac0,cpu.gte_data[24]);
+    fixture_near_corners=1;
+    gte_execute(&cpu,6);
+    if (cpu.gte_data[24]!=1u)
+        return fail_value("near corners take the true winding",0,6,0,1,cpu.gte_data[24]);
+    pgxp_set_culling(0);
+    gte_execute(&cpu,6);
+    if ((int32_t)cpu.gte_data[24]!=native)
+        return fail_value("near corners without culling keep MAC0",0,6,0,mac0,cpu.gte_data[24]);
+    fixture_near_corners=0;
     g_test_projective_supported=0;
     gte_execute(&cpu,6);
     if (gte_nclip_native_wide_sign((int32_t)cpu.gte_data[24],&sign))
@@ -1198,6 +1215,21 @@ int test_fine_matrix() {
     psx_mod_fine_matrix_changed();
     PSXRecomp::GTE::gte_rtps_internal(&again, again.V0, true);
     if (g_fine_asked != 3) return fail_value("fine matrix asked again after a change",0,0,0,3,g_fine_asked);
+    /* The tracked projection keeps the fractions too, and only then. */
+    const int old_tracking = pgxp_projection_tracking();
+    pgxp_set_projection_tracking(1);
+    PGXPProjection p{};
+    GTEState kept = base;
+    PSXRecomp::GTE::gte_rtps_internal(&kept, kept.V0, true);
+    if (!pgxp_get_gte_projection(2, (uint32_t)kept.SXY[2], &p) || p.z != 303.25f ||
+        p.x != 256.f * 303.25f + 11.5f * 320.f || p.y != 120.f * 303.25f + 22.f * 320.f)
+        return fail_value("tracked projection follows the fine matrix",0,0,0,303,(uint32_t)p.z);
+    psx_mod_set_fine_matrix(nullptr);
+    kept = base;
+    PSXRecomp::GTE::gte_rtps_internal(&kept, kept.V0, true);
+    if (!pgxp_get_gte_projection(2, (uint32_t)kept.SXY[2], &p) || p.z != 303.f || p.x != 256.f * 303.f + 11.f * 320.f)
+        return fail_value("tracked projection in whole units without one",0,0,0,303,(uint32_t)p.z);
+    pgxp_set_projection_tracking(old_tracking);
     psx_mod_set_fine_matrix(nullptr);
     PSXRecomp::GTE::gte_rtps_internal(&left_plain, left_plain.V0, true);
     PSXRecomp::GTE::gte_rtps_internal(&after, after.V0, true);

@@ -635,6 +635,15 @@ struct RuntimeConfig {
     // docs/ENHANCEMENTS.md G1.12.
     bool                  video_pgxp_culling = false;
 
+    // pgxp_near_corners: a polygon with a corner nearer than half the GTE's
+    // projection distance, or behind the camera, is drawn from the true
+    // projection and cut at the camera, instead of from the place the GTE
+    // capped it to. Corners the game averages on the CPU follow it, which
+    // needs CPU propagation. Needs both corrections; OpenGL only. With
+    // precise culling on, NCLIP takes the true facing of such a polygon.
+    // Default false. docs/ENHANCEMENTS.md G1.15.
+    bool                  video_pgxp_near_corners = false;
+
     // PGXP renderer features (GL backend; docs/ENHANCEMENTS.md G1.14), all
     // off by default. pgxp_depth_buffer: per-vertex GTE depth with a LEQUAL
     // depth test for opaque 3D polygons (2D / unproven polygons never test

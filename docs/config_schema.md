@@ -808,6 +808,9 @@ A setting left unset keeps the title's value. These are settings, not mods.
 | `[video] geometry_correction`, `perspective_texturing` | PGXP |
 | `[video] pgxp_cpu_mode`, `pgxp_culling` | PGXP CPU propagation, precise culling (PGXP) |
 
+`[video] pgxp_near_corners` (default `false`) is not a player setting: it only says how PGXP
+draws polygons beside the camera (`ENHANCEMENTS.md` G1.15).
+
 Local rewind has no `game.toml` key; it is a player setting (General /
 Rewind, below).
 

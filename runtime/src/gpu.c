@@ -5256,9 +5256,20 @@ void gpu_render_projective_end(void) {
     pgxp_projective_scope_end(&s_render_pgxp_scope);
     s_render_scope = 0;
 }
+static int s_near_corners = 0;
+static void projection_tracking_rederive(void) {
+    pgxp_set_projection_tracking(s_render_projective || s_native_wide_projection_correction ||
+                                 s_near_corners);
+}
+void gpu_near_corners_set(int enabled) {
+    s_near_corners = enabled ? 1 : 0;
+    pgxp_set_near_corners(s_near_corners);
+    gl_renderer_set_near_corners(s_near_corners);
+    projection_tracking_rederive();
+}
 void psx_mod_set_render_projective(int enabled) {
     s_render_projective = !!enabled;
-    pgxp_set_projection_tracking(s_render_projective || s_native_wide_projection_correction);
+    projection_tracking_rederive();
 }
 static uint64_t s_native_wide_projection_vertices = 0;
 extern int gte_precision_load_word(uint32_t addr, uint32_t packed,
@@ -5278,7 +5289,7 @@ void psx_mod_set_native_wide_projection_correction(int enabled) {
     s_native_wide_projection_vertices = 0;
     /* Signed camera-space provenance is required for correct native-wide
      * faces, including corners behind the camera. Arm it with the mode. */
-    pgxp_set_projection_tracking(s_render_projective || s_native_wide_projection_correction);
+    projection_tracking_rederive();
     gpu_pgxp_rederive_enable();
 }
 
@@ -5291,6 +5302,11 @@ static int gpu_ws_projective_enabled(void) {
     return pgxp_projection_tracking() && s_native_wide_projection_correction && ws_native_wide_active() &&
         ws_nw_extra() > 0 && gr_backend() == GR_BACKEND_OPENGL &&
         gl_renderer_projective_supported();
+}
+int gpu_near_corners_active(void) {
+    return s_near_corners && pgxp_active() && s_texture_correction_enabled &&
+        gte_geometry_correction_enabled() && gr_backend() == GR_BACKEND_OPENGL &&
+        gl_renderer_near_corners_supported();
 }
 int gpu_ws_projective_clipping_supported(void) { return gpu_ws_projective_enabled(); }
 void psx_mod_set_native_wide_near_clip(int enabled) {
@@ -5741,8 +5757,10 @@ static void raster_triangle(int32_t x0, int32_t y0,
     #undef UNFP
 }
 
+static int native_wide_projective_draw(void);
 /* Execute mono triangle (GP0 0x20-0x23) */
 static void gp0_exec_mono_tri(void) {
+    if (native_wide_projective_draw()) return;
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
     uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
     int32_t vx[3], vy[3];
@@ -5778,6 +5796,7 @@ static int ws_local_viewport_divider(int x0, int y0, int x1, int y1,
 }
 
 static void gp0_exec_mono_quad(void) {
+    if (native_wide_projective_draw()) return;
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
     uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
     int32_t vx[4], vy[4];
@@ -5901,6 +5920,7 @@ static void gp0_exec_mono_quad(void) {
 
 /* Execute shaded triangle (GP0 0x30-0x33) — Gouraud shaded */
 static void gp0_exec_shaded_tri(void) {
+    if (native_wide_projective_draw()) return;
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
     int32_t vx[3], vy[3];
     uint16_t c[3];
@@ -5934,6 +5954,7 @@ int  gpu_get_shaded_quad_capture(const GpuSqCapEntry** out) {
 
 /* Execute shaded quad (GP0 0x38-0x3B) */
 static void gp0_exec_shaded_quad(void) {
+    if (native_wide_projective_draw()) return;
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
     int32_t vx[4], vy[4];
     uint16_t c[4];
@@ -6035,10 +6056,13 @@ static void setup_textured_draw(uint32_t color24, int semi_trans, int raw_textur
 static int native_wide_projective_draw(void) {
     const int render_projective = gpu_render_projective_enabled() &&
         gr_backend() == GR_BACKEND_OPENGL && gl_renderer_projective_supported();
-    if ((!render_projective && !gpu_ws_projective_enabled()) || gp0_cmd_source_addr == UINT32_MAX) return 0;
+    const int near_corners = gpu_near_corners_active();
+    if ((!render_projective && !near_corners && !gpu_ws_projective_enabled()) || gp0_cmd_source_addr == UINT32_MAX) return 0;
     if (render_projective) psx_mod_counter_add("vr.projective.packet",1);
     const unsigned op=gp0_cmd_buf[0]>>24;
-    const unsigned stride=(op&16u)?3u:2u, n=(op&8u)?4u:3u;
+    const int textured=(op&4u)!=0, shaded=(op&16u)!=0;
+    if (!textured && !near_corners) return 0;
+    const unsigned stride=1u+(unsigned)textured+(unsigned)shaded, n=(op&8u)?4u:3u;
     PSXProjectedVertex vertices[4];
     int needs_clip=render_projective;
     for (unsigned i=0;i<n;++i) {
@@ -6049,20 +6073,38 @@ static int native_wide_projective_draw(void) {
             if (render_projective) psx_mod_counter_add(i==0 ? "vr.projective.miss0" : i==1 ? "vr.projective.miss1" : "vr.projective.miss2",1);
             return 0;
         }
+        if (near_corners) needs_clip |= pgxp_word_is_cut_corner(gp0_cmd_source_addr+4*index,word);
         int32_t x,y; parse_vertex(word,&x,&y);
         /* CPU near clippers can use -1023 for their left rail. Its explicit
          * full projection proves whether that rail actually truncated it. */
         needs_clip |= p.z<p.near_z || x==-1024 || x==1023 || y==-1024 || y==1023 ||
             (x==-1023 && p.x < -1023.0f*p.z) ||
             (y==-1023 && p.y < -1023.0f*p.z);
-        const uint32_t color=gp0_cmd_buf[(op&16u)?index-1:0];
-        const uint32_t uv=gp0_cmd_buf[index+1];
+        const uint32_t color=gp0_cmd_buf[shaded?index-1:0];
+        const uint32_t uv=textured?gp0_cmd_buf[index+1]:0;
+        /* A corner the hardware could place is drawn exactly where the
+         * neighbours that take the ordinary path draw it. */
+        int32_t px16,py16; uint16_t sz;
+        if (near_corners && p.z>=p.near_z &&
+            !pgxp_word_is_cut_corner(gp0_cmd_source_addr+4*index,word) &&
+            pgxp_get_precise_vertex(GPU_RAM_KEY(gp0_cmd_source_addr+4*index),word,x,y,&px16,&py16,&sz)!=PGXP_SRC_NATIVE) {
+            p.x=(float)(px16/65536.0*p.z); p.y=(float)(py16/65536.0*p.z);
+        }
         vertices[i]=(PSXProjectedVertex){p.x+(double)draw_offset_x*p.z,
             p.y+(double)draw_offset_y*p.z,p.z,uv&255,(uv>>8)&255,
             (color&255)/255.0,((color>>8)&255)/255.0,((color>>16)&255)/255.0};
     }
     if (!needs_clip) return 0;
     if (render_projective) psx_mod_counter_add("vr.projective.draw",1);
+    if (!textured) {
+        const int blend=(op&2u)?(int)semi_transparency:-1;
+        gl_renderer_draw_projected_flat(vertices,shaded,blend);
+        if (n==4) {
+            const PSXProjectedVertex second[3]={vertices[2],vertices[1],vertices[3]};
+            gl_renderer_draw_projected_flat(second,shaded,blend);
+        }
+        return 1;
+    }
     const uint16_t clut=gp0_cmd_buf[2]>>16;
     const uint16_t tpage=gp0_cmd_buf[2+stride]>>16;
     set_tpage_from_poly(tpage);

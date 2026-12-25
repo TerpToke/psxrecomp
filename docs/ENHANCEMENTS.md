@@ -1349,6 +1349,40 @@ order and requires the in-between frame at phase 1 to equal the real one,
 with each feature (depth, colour) alone and together; each changes the real
 image there.
 
+### G1.15 — Near corners: polygons beside the camera
+
+The GTE caps its division at 2, so a corner nearer than half the projection distance (H/2)
+is put too close to the middle of the screen, and one behind the camera is put on the side
+in front of it. Screen places also stop at -1024 and 1023. PGXP keeps the depth of such a
+corner, but no better place exists for it: the place in the packet is simply wrong. The
+whole polygon is stretched towards that corner, by an amount that changes every frame, so
+the walls and floor beside the camera slide and warp as it moves. A title that splits near
+polygons on the CPU averages those wrong corners.
+
+`[video] pgxp_near_corners = true` (title setting, default false) draws a polygon with such a
+corner from the true projection PGXP tracks (`PGXPProjection`: x, y, z before the division,
+signed) and cuts it at the camera before dividing, with the code native-wide already uses
+(`gpu_projective_clip.h`). It serves every triangle and quad, textured or not.
+
+- Only polygons with a corner nearer than H/2, on a screen rail, or averaged from projected
+  corners take this path, and only if every corner's projection is known. All others are
+  drawn as before. In a polygon that does, a corner the GTE could place keeps its ordinary
+  PGXP place, so it meets its neighbours exactly.
+- Averages of two corners on the CPU (`lh`/`addu`/`sra 1`/`sh`) average the projection too.
+  Both halves of the word must come from the same two corners.
+- The cut at the picture's sides is made 2,048 pixels out. A cut close to the picture adds a
+  corner on a shared edge, and its rounding opens pinholes there.
+- With precise culling (G1.12) on, NCLIP takes the winding of the true shape when one of the
+  three corners was moved, or the title skips the polygon this draws. That is guest-visible,
+  like the rest of G1.12.
+- Needs geometry and texture correction and the OpenGL renderer; the averaged corners also
+  need CPU propagation. Otherwise nothing changes.
+- Live: TCP `pgxp near_corners=0|1`. A toggle drops every PGXP shadow, and the picture is
+  the plain one for up to a second. Wait before comparing.
+
+Tests: `pgxp_test` (averages, stale halves), `native_wide_projection_test` (which polygons
+take the path), `gte_register_access_test` (NCLIP).
+
 ## S2 — The enhancement mods become player settings again
 
 S1 is reversed: settings are not mods. Internal resolution, the CRT filter,

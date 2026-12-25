@@ -67,6 +67,21 @@ float pgxp_get_unclamped_depth(uint32_t addr, uint32_t word) {
 static int fixture_projection_tracking;
 int pgxp_projection_tracking(void) { return fixture_projection_tracking; }
 void pgxp_set_projection_tracking(int enabled) { fixture_projection_tracking=!!enabled; }
+int pgxp_active(void) { return fixture_pgxp_enabled; }
+static int fixture_near_corners_supported, fixture_flat_draws;
+static uint32_t fixture_cut_corner_addr;
+void pgxp_set_near_corners(int enabled) { (void)enabled; }
+int pgxp_word_is_cut_corner(uint32_t addr, uint32_t word) {
+    (void)word;
+    return fixture_cut_corner_addr && addr==fixture_cut_corner_addr;
+}
+void gl_renderer_set_near_corners(int enabled) { (void)enabled; }
+int gl_renderer_near_corners_supported(void) { return fixture_near_corners_supported; }
+void gl_renderer_draw_projected_flat(const PSXProjectedVertex v[3], int shaded, int semi) {
+    memcpy(fixture_projective_vertices,v,sizeof fixture_projective_vertices);
+    fixture_flat_draws++;
+    (void)shaded;(void)semi;
+}
 int gl_renderer_select_texture_bank(uint16_t id) { return id == 0; }
 int gl_renderer_select_texture_bank_live_clut(uint16_t id) { return id == 0; }
 uint16_t mod_texture_packet_bank(uint32_t source, const uint32_t *words,

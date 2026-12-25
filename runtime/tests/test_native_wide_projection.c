@@ -205,6 +205,49 @@ int main(void) {
     assert(fixture_projective_vertices[1].x==-6000.f*500.f);
     fixture_homogeneous[3].valid=0;assert(!native_wide_projective_draw());
     assert(fixture_projective_draws==2);
+    /* Near corners: the same transport at 4:3, for every polygon kind, only
+     * when a corner is near, behind, capped or cut from such a polygon. */
+    psx_mod_set_native_wide_projection_correction(0);
+    ws_mode=0;gp0_cmd_source_addr=0x10004u;fixture_projective_draws=0;
+    fixture_near_corners_supported=1;g_test_geometry_correction=1;s_texture_correction_enabled=1;
+    fixture_pgxp_enabled=1;
+    assert(!gpu_near_corners_active());
+    gpu_near_corners_set(1);
+    assert(gpu_near_corners_active() && fixture_projection_tracking);
+    for(unsigned i=0;i<4;++i) {
+        unsigned k=1+3*i;
+        gp0_cmd_buf[k]=pack_vertex(100+i*30,40+i*20);
+        fixture_homogeneous[i].addr=gp0_cmd_source_addr+4*k;
+        fixture_homogeneous[i].word=gp0_cmd_buf[k];
+        fixture_homogeneous[i].p=(PGXPProjection){(100.f+i*30.f)*500.f,(40.f+i*20.f)*500.f,500,150};
+        fixture_homogeneous[i].valid=1;
+    }
+    assert(!native_wide_projective_draw()); /* every corner placed: ordinary path */
+    fixture_cut_corner_addr=fixture_homogeneous[2].addr;
+    assert(native_wide_projective_draw() && fixture_projective_draws==2);
+    fixture_cut_corner_addr=0;
+    fixture_homogeneous[1].p.z=149;
+    assert(native_wide_projective_draw() && fixture_projective_draws==4);
+    fixture_homogeneous[1].p.z=-62;
+    assert(native_wide_projective_draw() && fixture_projective_draws==6);
+    assert(fixture_projective_vertices[1].z==-62);
+    fixture_homogeneous[3].valid=0;
+    assert(!native_wide_projective_draw()); /* one unknown corner keeps the hardware's polygon */
+    fixture_homogeneous[3].valid=1;
+    s_texture_correction_enabled=0;assert(!native_wide_projective_draw());
+    s_texture_correction_enabled=1;g_test_geometry_correction=0;assert(!native_wide_projective_draw());
+    g_test_geometry_correction=1;fixture_backend=GR_BACKEND_SOFTWARE;assert(!native_wide_projective_draw());
+    fixture_backend=GR_BACKEND_OPENGL;
+    /* A flat triangle has one word a corner, and goes to the untextured draw. */
+    gp0_cmd_buf[0]=0x20808080u;
+    for(unsigned i=0;i<3;++i) {
+        gp0_cmd_buf[1+i]=fixture_homogeneous[i].word;
+        fixture_homogeneous[i].addr=gp0_cmd_source_addr+4*(1+i);
+    }
+    assert(native_wide_projective_draw() && fixture_flat_draws==1 && fixture_projective_draws==6);
+    gpu_near_corners_set(0);
+    assert(!fixture_projection_tracking && !native_wide_projective_draw());
+    fixture_pgxp_enabled=0;g_test_geometry_correction=0;s_texture_correction_enabled=0;
     /* Captured local V82 draw areas: a two-pixel authored central divider.
      * Each camera gets its own reveal, while full-frame overlays and texture
      * subrects keep the ordinary mapping. */

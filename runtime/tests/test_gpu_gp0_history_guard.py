@@ -305,6 +305,14 @@ int gl_renderer_projective_supported(void) { abort(); }
 void gl_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3],
     uint16_t texpage, uint16_t cx, uint16_t cy, int raw, int semi, int perspective)
 { (void)vertices; (void)texpage; (void)cx; (void)cy; (void)raw; (void)semi; (void)perspective; abort(); }
+int pgxp_active(void) { return 0; }
+void pgxp_set_near_corners(int enabled) { if (enabled) abort(); }
+int pgxp_word_is_cut_corner(uint32_t addr, uint32_t packed)
+{ (void)addr; (void)packed; abort(); }
+void gl_renderer_set_near_corners(int enabled) { if (enabled) abort(); }
+int gl_renderer_near_corners_supported(void) { abort(); }
+void gl_renderer_draw_projected_flat(const PSXProjectedVertex vertices[3], int shaded, int semi)
+{ (void)vertices; (void)shaded; (void)semi; abort(); }
 void gl_renderer_note_wide_triangle_recovery(int enabled)
 { if (enabled) abort(); }
 /* Smooth motion vertex sources are an OpenGL path: never reached here. */

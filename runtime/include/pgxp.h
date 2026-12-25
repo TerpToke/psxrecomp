@@ -109,6 +109,26 @@ int pgxp_project_precise(int64_t mac1, int64_t mac2, int64_t mac3, int shift,
  * ppp_window_fallback on reject. */
 int pgxp_ppp_accept(int32_t x16, int32_t y16, uint32_t packed);
 
+/* Near corners (docs/ENHANCEMENTS.md G1.15). The GTE cannot place a corner
+ * nearer than half the projection distance, or behind the camera: H/SZ stops
+ * at two and SZ at zero, so the corner lands in the wrong place and the whole
+ * polygon stretches, more or less with every step of the camera. On: gpu.c
+ * draws such a polygon from its corners' true projections (PGXPProjection) and
+ * cuts it at the camera. A title may itself cut such a polygon into smaller
+ * ones on the CPU, averaging corners ((a + b) >> 1 on each half) and texture
+ * coordinates alike. With CPU propagation on, the projections follow that
+ * average too: averaged x, y and z name the middle of the edge in space, which
+ * is where the averaged texture coordinate belongs.
+ * gpu_near_corners_set() is the switch; this is its engine half, which also
+ * needs projection tracking. Guest-visible only through precise culling. */
+void pgxp_set_near_corners(int enabled);
+int  pgxp_near_corners(void);
+void gpu_near_corners_set(int enabled);
+/* On, and both corrections and a renderer that can cut a polygon are too. */
+int  gpu_near_corners_active(void);
+/* 1 when the packet word at `addr` is a corner averaged that way. */
+int  pgxp_word_is_cut_corner(uint32_t addr, uint32_t packet_word);
+
 /* Precise culling (docs/ENHANCEMENTS.md G1.12). Off (the default): NCLIP is
  * exactly the hardware's. On, while geometry correction is armed: when the
  * three SXY FIFO shadows are live, describe the current register words and
@@ -365,7 +385,11 @@ void pgxp_projective_scope_end(PGXPProjectiveScope *scope);
 enum {
     PGXP_F_VX=1u<<0, PGXP_F_VY=1u<<1, PGXP_F_VZ=1u<<2,
     PGXP_F_PROJECTION=1u<<3, PGXP_F_DX=1u<<4, PGXP_F_DY=1u<<5,
-    PGXP_F_UNCLAMPED=1u<<6, PGXP_F_VXY=PGXP_F_VX|PGXP_F_VY
+    PGXP_F_UNCLAMPED=1u<<6,
+    /* This half was averaged between two corners; `projection` holds the
+     * average of theirs (pgxp_set_near_corners). */
+    PGXP_F_SX=1u<<7, PGXP_F_SY=1u<<8, PGXP_F_SXY=PGXP_F_SX|PGXP_F_SY,
+    PGXP_F_VXY=PGXP_F_VX|PGXP_F_VY
 };
 typedef struct PGXPWordShadow {
     uint32_t address, value, source_generation, valid;

@@ -6160,8 +6160,8 @@ static void handle_pgxp_store_ring(int id, const char *json)
 
 /* pgxp — live-tune the value-propagation engine for one-toggle isolation runs
  * without a rebuild: {"cmd":"pgxp","cpu_mode":0|1,"tolerance":F,
- * "position_fallback":0|1,"preserve_projection":0|1,"culling":0|1}. Fields
- * are optional; the reply echoes the resulting state (same shape as
+ * "position_fallback":0|1,"preserve_projection":0|1,"culling":0|1,
+ * "near_corners":0|1}. Fields are optional; the reply echoes the resulting state (same shape as
  * geom_correction's "pgxp" object, flattened). */
 static void handle_pgxp(int id, const char *json)
 {
@@ -6189,6 +6189,9 @@ static void handle_pgxp(int id, const char *json)
     int cu = json_get_int(json, "culling", -1);
     if (cu >= 0)
         pgxp_set_culling(cu != 0);
+    int nc = json_get_int(json, "near_corners", -1);
+    if (nc >= 0)
+        gpu_near_corners_set(nc != 0);
     /* tolerance is fractional (sub-pixel), so scan it directly — json_get_int
      * would truncate 0.5 to 0. */
     const char *p = strstr(json, "\"tolerance\"");
@@ -6206,14 +6209,14 @@ static void handle_pgxp(int id, const char *json)
     gl_renderer_pgxp_depth_clear_reasons(dr);
     send_fmt("{\"id\":%d,\"ok\":true,\"enabled\":%d,\"cpu_mode\":%d,"
              "\"tolerance\":%.3f,\"position_fallback\":%d,"
-             "\"preserve_projection\":%d,\"culling\":%d,"
+             "\"preserve_projection\":%d,\"culling\":%d,\"near_corners\":%d,"
              "\"suppress\":%u,\"active\":%d,\"depth_buffer\":%d,"
              "\"depth_tris\":%llu,\"depth_clears\":%llu,\"seam_tris\":%llu,"
              "\"depth_clear_reasons\":{\"config\":%llu,\"area\":%llu,\"fill\":%llu,"
              "\"threshold\":%llu,\"present\":%llu}}",
              id, pgxp_enabled(), pgxp_cpu_mode(), (double)pgxp_tolerance(),
              pgxp_position_fallback(), pgxp_preserve_projection(),
-             pgxp_culling(),
+             pgxp_culling(), pgxp_near_corners(),
              (unsigned)pgxp_test_suppress_depth(), pgxp_test_active(),
              gl_renderer_get_pgxp_depth(), (unsigned long long)depth_tris,
              (unsigned long long)depth_clears, (unsigned long long)seam_tris,

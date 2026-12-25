@@ -134,7 +134,18 @@ struct PGXPScalar {
     double   v;          /* precise value of the 32-bit register              */
     uint32_t value;      /* the register value it describes                   */
     uint32_t gen;
+    /* Near corners (pgxp_set_near_corners): the register holds one half of a
+     * projected corner, or the sum of two such halves. Independent of `v`: a
+     * half just loaded from memory has this and no scalar. */
+    double   split_p;    /* the half's PGXPProjection x or y (or the sum)     */
+    double   split_z;    /* its signed z                                      */
+    double   split_near; /* its near_z                                        */
+    uint32_t split_value;
+    uint32_t split_gen;
+    uint8_t  split_kind; /* PGXP_SPLIT_*                                      */
+    uint8_t  split_hi;   /* which half of the vertex word: 0 = X, 1 = Y       */
 };
+enum { PGXP_SPLIT_NONE = 0, PGXP_SPLIT_HALF = 1, PGXP_SPLIT_SUM = 2 };
 static PGXPScalar s_gpr_s[34];                /* GPRs + HI + LO               */
 static PGXPScalar s_gte_s[32];                /* GTE data registers (IR, MAC) */
 static PGXPScalar s_gtc_s[32];                /* GTE control (TR / BK words)  */
@@ -149,6 +160,7 @@ static float    s_tolerance = 0.5f;   /* user-validated seam clamp (G1.10) */
 static int      s_position_fallback = 1;   /* G1.4 cache tier (G1.11 switch) */
 static int      s_preserve_projection = 0; /* exact-projection shadows (G1.11) */
 static int      s_culling = 0;             /* precise NCLIP sign (G1.12)   */
+static int      s_near_corners = 0;       /* corners at the camera (G1.15) */
 static uint32_t s_suppress = 0;
 static int      s_deferred_invalidate = 0;
 
@@ -312,6 +324,9 @@ extern "C" int pgxp_preserve_projection(void) { return s_preserve_projection; }
 
 extern "C" void pgxp_set_culling(int enabled) { s_culling = enabled ? 1 : 0; }
 extern "C" int pgxp_culling(void) { return s_culling; }
+
+extern "C" void pgxp_set_near_corners(int enabled) { s_near_corners = enabled ? 1 : 0; }
+extern "C" int pgxp_near_corners(void) { return s_near_corners; }
 
 static int s_mod_request = 0;
 static int s_mod_request_cpu = 0;
@@ -720,7 +735,7 @@ static inline void pv_validate(PGXPValue *pv, uint32_t actual) {
     if (pv->gen != s_gen) return;
     uint32_t diff = pv->value ^ actual;
     if (diff) {
-        pv->flags &= (uint16_t)~(PGXP_F_PROJECTION | PGXP_F_UNCLAMPED);
+        pv->flags &= (uint16_t)~(PGXP_F_PROJECTION | PGXP_F_UNCLAMPED | PGXP_F_SXY);
         source_set(pv, 0);
     }
     if ((pv->flags & PGXP_F_VX) && (diff & 0x0000FFFFu))
@@ -792,7 +807,7 @@ static inline int32_t  f_simm(uint32_t i)  { return (int32_t)(int16_t)(i & 0xFFF
 /* Scalar tier helpers                                                        */
 /* ------------------------------------------------------------------------- */
 
-static inline void sc_kill(PGXPScalar *s) { s->gen = 0; }
+static inline void sc_kill(PGXPScalar *s) { s->gen = 0; s->split_kind = PGXP_SPLIT_NONE; }
 /* Coalescing stores the last actual value, never a later CPU register value:
  * the latter can have changed at a deferred guest load writeback. */
 static void flush_plain_writes(void) {
@@ -812,10 +827,86 @@ static void flush_plain_writes(void) {
 }
 
 static inline void sc_set(PGXPScalar *s, double v, uint32_t value) {
-    s->v = v; s->value = value; s->gen = s_gen;
+    s->v = v; s->value = value; s->gen = s_gen; s->split_kind = PGXP_SPLIT_NONE;
 }
 static inline int sc_valid(const PGXPScalar *s, uint32_t value) {
     return s->gen == s_gen && s->value == value;
+}
+
+/* ---- corners cut on the CPU (pgxp_set_near_corners) ---------------------- */
+
+static inline int split_on(void) { return s_near_corners && s_cpu_mode; }
+static inline int split_valid(const PGXPScalar *s, uint32_t value, uint8_t kind) {
+    return s->split_kind == kind && s->split_gen == s_gen && s->split_value == value;
+}
+static inline void split_set(PGXPScalar *s, uint8_t kind, uint8_t hi, double p,
+                             double z, double near_z, uint32_t value) {
+    s->split_p = p; s->split_z = z; s->split_near = near_z;
+    s->split_value = value; s->split_gen = s_gen;
+    s->split_kind = kind; s->split_hi = hi;
+}
+
+/* LH of one half of a vertex word that still has its whole projection. */
+static void split_load_half(PGXPScalar *dst, const PGXPValue *src, int hi_half,
+                            uint32_t value) {
+    if ((int32_t)value != (int32_t)(int16_t)(value & 0xFFFFu)) return;   /* LHU of a negative half */
+    if (!src || src->gen != s_gen ||
+        (((hi_half ? src->value >> 16 : src->value) ^ value) & 0xFFFFu) != 0 ||
+        !((src->flags & PGXP_F_PROJECTION) || (src->flags & PGXP_F_SXY) == PGXP_F_SXY))
+        return;
+    split_set(dst, PGXP_SPLIT_HALF, (uint8_t)hi_half,
+              hi_half ? src->projection.y : src->projection.x,
+              src->projection.z, src->projection.near_z, value);
+}
+
+/* What an ALU result is to a split: a copied half, the sum of two halves of
+ * the same kind, or that sum halved. Reads the operands' records, so it runs
+ * before the result overwrites a register that is also an operand. */
+static PGXPScalar split_alu(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2) {
+    PGXPScalar out;
+    out.split_kind = PGXP_SPLIT_NONE;
+    if (f_op(instr) != 0) return out;
+    const uint32_t rs = f_rs(instr), rt = f_rt(instr), funct = f_funct(instr);
+    if (funct == 0x03 || funct == 0x02) {      /* SRA / SRL by one            */
+        const PGXPScalar *a = &s_gpr_s[rt];
+        if ((s2 & 31u) != 1 || !split_valid(a, s1, PGXP_SPLIT_SUM) ||
+            (funct == 0x02 && (int32_t)s1 < 0)) return out;
+        split_set(&out, PGXP_SPLIT_HALF, a->split_hi, a->split_p * 0.5,
+                  a->split_z * 0.5, a->split_near * 0.5, result);
+        return out;
+    }
+    if (funct != 0x20 && funct != 0x21 && funct != 0x25) return out;
+    if (rs == 0 || rt == 0) {                  /* MOVE idioms                 */
+        const PGXPScalar *a = &s_gpr_s[rs ? rs : rt];
+        if ((rs || rt) && split_valid(a, result, PGXP_SPLIT_HALF)) out = *a;
+        return out;
+    }
+    if (funct == 0x25) return out;
+    const PGXPScalar *a = &s_gpr_s[rs], *b = &s_gpr_s[rt];   /* ADD / ADDU    */
+    if (split_valid(a, s1, PGXP_SPLIT_HALF) && split_valid(b, s2, PGXP_SPLIT_HALF) &&
+        a->split_hi == b->split_hi)
+        split_set(&out, PGXP_SPLIT_SUM, a->split_hi, a->split_p + b->split_p,
+                  a->split_z + b->split_z, a->split_near + b->split_near, result);
+    return out;
+}
+
+/* SH of a split half. A corner needs both halves of one split, so the first
+ * half stored drops what the other still says about an earlier one. */
+static void split_store_half(PGXPValue *dst, const PGXPScalar *src, int hi_half,
+                             uint32_t half) {
+    const uint16_t mine = hi_half ? PGXP_F_SY : PGXP_F_SX;
+    const uint16_t held = dst->flags & PGXP_F_SXY & (uint16_t)~mine;
+    dst->flags &= (uint16_t)~PGXP_F_SXY;
+    if (!split_on() || !src || src->split_kind != PGXP_SPLIT_HALF ||
+        src->split_gen != s_gen || src->split_hi != hi_half ||
+        (src->split_value & 0xFFFFu) != half)
+        return;
+    const float z = (float)src->split_z, near_z = (float)src->split_near;
+    if (held && dst->projection.z == z && dst->projection.near_z == near_z) dst->flags |= held;
+    (hi_half ? dst->projection.y : dst->projection.x) = (float)src->split_p;
+    dst->projection.z = z;
+    dst->projection.near_z = near_z;
+    dst->flags |= mine;
 }
 
 /* A GPR write that produces no scalar ends whatever scalar the register had. */
@@ -942,6 +1033,7 @@ extern "C" void psx_pgxp_load(struct CPUState *cpu, uint32_t instr,
                     dst->flags |= PGXP_F_DX;
             }
         }
+        if (split_on()) split_load_half(&s_gpr_s[rt], src, hi_half, value);
         return;
     }
     default:                                   /* LB/LBU/LWL/LWR: untrackable */
@@ -954,7 +1046,8 @@ extern "C" void psx_pgxp_load(struct CPUState *cpu, uint32_t instr,
  * validate the unconsumed destination half: an SH into a generation-stale
  * word knows only its written half, even if live RAM contains other bits. */
 static void publish_half_shadow(PGXPValue *dst, uint32_t addr, uint32_t value,
-                                const PGXPValue *src, bool tracked_scalar, double scalar) {
+                                const PGXPValue *src, bool tracked_scalar, double scalar,
+                                const PGXPScalar *split = nullptr) {
     int hi_half = (addr >> 1) & 1;
     uint32_t half = value & 0xFFFFu;
     if (dst->gen != s_gen) pv_reset(dst, half << (hi_half ? 16 : 0));
@@ -967,6 +1060,7 @@ static void publish_half_shadow(PGXPValue *dst, uint32_t addr, uint32_t value,
                               PGXP_F_VZ | PGXP_F_PROJECTION | PGXP_F_UNCLAMPED);
     dst->z = 0;
     source_set(dst, 0);
+    split_store_half(dst, split, hi_half, half);
     int ok = 0, derived = 0;
     int32_t v16 = 0;
     /* Hooks pass either the full register or just the stored half (the
@@ -1036,7 +1130,8 @@ extern "C" void psx_pgxp_store(struct CPUState *cpu, uint32_t instr,
         const uint32_t half = value & 0xFFFFu;
         const bool scalar = rt != 0 && s_gpr_s[rt].gen == s_gen &&
                             (s_gpr_s[rt].value & 0xFFFFu) == half;
-        publish_half_shadow(dst, addr, value, src, scalar, scalar ? s_gpr_s[rt].v : 0.0);
+        publish_half_shadow(dst, addr, value, src, scalar, scalar ? s_gpr_s[rt].v : 0.0,
+                            rt != 0 ? &s_gpr_s[rt] : nullptr);
         note_store(0x29, rt, src, addr, half, dst);
         return;
     }
@@ -1046,7 +1141,7 @@ extern "C" void psx_pgxp_store(struct CPUState *cpu, uint32_t instr,
         dst->value = (dst->value & ~(0xFFu << shift)) |
                      ((value & 0xFFu) << shift);
         dst->flags &= (uint16_t)~(((addr & 2u) ? (PGXP_F_VY | PGXP_F_DY) : (PGXP_F_VX | PGXP_F_DX)) |
-                                  PGXP_F_VZ | PGXP_F_PROJECTION | PGXP_F_UNCLAMPED);
+                                  PGXP_F_VZ | PGXP_F_PROJECTION | PGXP_F_UNCLAMPED | PGXP_F_SXY);
         dst->z = 0;
         source_set(dst, 0);
         return;
@@ -1763,10 +1858,16 @@ extern "C" void psx_pgxp_alu(struct CPUState *cpu, uint32_t instr,
     int dst = -1;
     double v = 0.0;
     const int has = s_cpu_mode && alu_scalar(instr, result, s1, s2, &dst, &v);
+    PGXPScalar split;
+    split.split_kind = PGXP_SPLIT_NONE;
+    if (split_on()) split = split_alu(instr, result, s1, s2);
     alu_halves(instr, result, s1, s2);
     if (dst > 0 && dst < 34) {
         if (has) sc_set(&s_gpr_s[dst], v, result);
         else     sc_kill(&s_gpr_s[dst]);
+        if (split.split_kind != PGXP_SPLIT_NONE)
+            split_set(&s_gpr_s[dst], split.split_kind, split.split_hi,
+                      split.split_p, split.split_z, split.split_near, result);
     }
 }
 
@@ -2196,7 +2297,8 @@ extern "C" int psx_mod_record_cpu_projected_vertex(const CPUState* cpu,
 static int projection_read(const PGXPValue *pv, uint32_t packed, PGXPProjection *out) {
     const uint16_t flags = PGXP_F_VXY | PGXP_F_PROJECTION;
     if (!s_enabled || !s_projection_tracking || !pv || pv->gen != s_gen || pv->value != packed ||
-        (pv->flags & flags) != flags) return 0;
+        ((pv->flags & flags) != flags &&
+         !(split_on() && (pv->flags & PGXP_F_SXY) == PGXP_F_SXY))) return 0;
     if (out) *out = pv->projection;
     return 1;
 }
@@ -2471,6 +2573,12 @@ extern "C" int pgxp_probe_precise_vertex(uint32_t addr, uint32_t packet_word,
     uint16_t sz;
     return pgxp_get_precise_vertex_impl(addr, packet_word, int_x, int_y,
                                         &x16, &y16, &sz, 1);
+}
+
+extern "C" int pgxp_word_is_cut_corner(uint32_t addr, uint32_t packet_word) {
+    const PGXPValue *pv = pgxp_ptr(addr);
+    return s_enabled && split_on() && pv && pv->gen == s_gen && pv->value == packet_word &&
+           (pv->flags & PGXP_F_SXY) == PGXP_F_SXY;
 }
 
 /* ------------------------------------------------------------------------- */
