@@ -216,6 +216,12 @@ int psx_mod_game_started(void);
  * otherwise capacity must hold the entire file. Active sector mods apply. */
 int psx_mod_read_disc_file(const char* path, void* buffer, uint32_t capacity,
                            uint32_t* size);
+/* One whole 2352-byte sector of the mounted disc, sync and headers included:
+ * XA sound and movies keep data where a file's 2048 bytes a sector don't reach.
+ * Active sector mods apply. psx_mod_disc_file_extent says where a file starts.
+ * Emulation-thread callbacks only. 0 past the end and on an image that leaves
+ * those bytes out (.iso). */
+int psx_mod_read_disc_raw_sector(uint32_t lba, uint8_t sector[2352]);
 /* 1-based roster index of the disc image the guest drive has mounted, or 0
  * for a single-image session. It changes when the player swaps discs; the
  * psx_mod_read_disc_file / psx_mod_disc_file_extent calls read that image. */
@@ -354,6 +360,10 @@ int psx_mod_spu_private_voice_volume_owned(uint64_t owner,unsigned slot,uint16_t
 int psx_mod_spu_voice_group(unsigned voice,unsigned group,int now);
 int psx_mod_spu_cd_group(unsigned group);
 int psx_mod_spu_group_volume(unsigned group,int percent);
+/* Another sound (stereo, 44.1 kHz, copied) where the disc's would be heard, as
+ * for a voice line in another voice; NULL or 0 frames gives the disc back. See
+ * spu.h, CD replacement, for what follows it and what never notices. */
+int psx_mod_spu_replace_cd(const int16_t *stereo,uint32_t frames);
 /* PsyQ LoadImage completed synchronously: texture-cache flush, GP0 A0h
  * rectangle copy of w*h 16-bit pixels from guest RAM (provenance attributed
  * per word), then GP1(04h) DMA direction CPU->GP0 for uploads the library

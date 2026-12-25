@@ -1152,20 +1152,21 @@ static uint32_t execute_ch2_gpu(void) {
         return actual_words;
     }
 
-    /* direction == 1: RAM → GPU */
+    /* direction == 1: RAM → GPU. The source may be the enhancement aperture,
+     * as in linked-list mode; anywhere else the resolver folds to main RAM. */
     if (sync_mode == 1) {
         /* Block mode: BCR bits 0-15 = block size (words), bits 16-31 = block count */
         uint32_t block_size = channels[2].bcr & 0xFFFF;
         uint32_t block_count = (channels[2].bcr >> 16) & 0xFFFF;
         uint32_t total_words = block_size * block_count;
-        uint32_t addr = DMA_RAM_ADDR(channels[2].madr); /* mask to RAM, word-aligned */
+        uint32_t addr = psx_mod_gpu_dma_resolve_address(channels[2].madr);
         int32_t  addr_step = step ? -4 : 4;
 
         for (uint32_t i = 0; i < total_words; i++) {
             uint32_t word = psx_read_word(addr);
             gpu_set_gp0_source(addr);
             gpu_write_gp0(word);
-            addr = DMA_RAM_ADDR((addr + addr_step));
+            addr = psx_mod_gpu_dma_resolve_address(addr + (uint32_t)addr_step);
         }
         channels[2].madr = addr;
         actual_words = total_words;
@@ -1177,14 +1178,14 @@ static uint32_t execute_ch2_gpu(void) {
         /* Burst mode (sync_mode == 0) */
         uint32_t word_count = channels[2].bcr & 0xFFFF;
         if (word_count == 0) word_count = 0x10000; /* 0 means 0x10000 */
-        uint32_t addr = DMA_RAM_ADDR(channels[2].madr);
+        uint32_t addr = psx_mod_gpu_dma_resolve_address(channels[2].madr);
         int32_t  addr_step = step ? -4 : 4;
 
         for (uint32_t i = 0; i < word_count; i++) {
             uint32_t word = psx_read_word(addr);
             gpu_set_gp0_source(addr);
             gpu_write_gp0(word);
-            addr = DMA_RAM_ADDR((addr + addr_step));
+            addr = psx_mod_gpu_dma_resolve_address(addr + (uint32_t)addr_step);
         }
         channels[2].madr = addr;
         actual_words = word_count;

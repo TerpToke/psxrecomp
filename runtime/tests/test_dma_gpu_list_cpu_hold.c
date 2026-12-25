@@ -318,6 +318,23 @@ int main(void) {
     CHECK(!dma_channel_retains_ram(4), "completion-only SPU timer retains source");
     CHECK(dma_channel_retains_ram(7), "invalid channel must fail closed");
 
+    /* A block or burst upload whose source is the mod aperture reads the mod's
+     * memory, not the retail RAM its 24-bit address would fold onto. */
+    for (int burst = 0; burst < 2; ++burst) {
+        dma_init(); s_gp0_n = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            psx_write_word(0x00800040u + i * 4u, 0xA0u + i);
+            psx_write_word(0x00000040u + i * 4u, 0xBAD0u + i);
+        }
+        dma_write(0x1F8010F0u, 0x00000800u);
+        dma_write(0x1F8010A0u, 0x00800040u);
+        dma_write(0x1F8010A4u, burst ? 4u : 0x00010004u);
+        dma_write(0x1F8010A8u, burst ? 0x11000001u : 0x01000201u);
+        CHECK(s_gp0_n == 4 && s_gp0[0] == 0xA0u && s_gp0[3] == 0xA3u,
+              "aperture %s upload read %u words (%08X..%08X)",
+              burst ? "burst" : "block", s_gp0_n, s_gp0[0], s_gp0[3]);
+    }
+
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
