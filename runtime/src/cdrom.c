@@ -1370,6 +1370,16 @@ static int xa_decode_sector_4bit_mono(const uint8_t* data, int16_t* out) {
     return pair;
 }
 
+/* The drive's own 37800 -> 44100 Hz filter is not unity gain: the seven phases
+ * of its coefficient table (Beetle cdc.c CDADPCMImpulse) sum to 0.905-0.907 of
+ * full scale. The linear interpolation here has a gain of one, so without this
+ * XA voices and movies play about 0.85 dB too loud against the SPU. */
+#define XA_FILTER_GAIN_Q15 29693 /* 0.9062, the mean of the seven phases */
+
+static int16_t xa_filter_gain(int32_t sample) {
+    return (int16_t)(sample * XA_FILTER_GAIN_Q15 / 32768);
+}
+
 static int xa_resample_to_44100(const int16_t* in, int in_frames,
                                 int sample_rate, int16_t* out, int max_frames) {
     if (!in || !out || in_frames <= 0 || sample_rate <= 0 || max_frames <= 0) return 0;
@@ -1383,8 +1393,8 @@ static int xa_resample_to_44100(const int16_t* in, int in_frames,
         int32_t cur_r = in[in_pos * 2 + 1];
         int32_t next_l = in[next_pos * 2 + 0];
         int32_t next_r = in[next_pos * 2 + 1];
-        out[out_frames * 2 + 0] = (int16_t)(cur_l + ((next_l - cur_l) * phase) / 44100);
-        out[out_frames * 2 + 1] = (int16_t)(cur_r + ((next_r - cur_r) * phase) / 44100);
+        out[out_frames * 2 + 0] = xa_filter_gain(cur_l + ((next_l - cur_l) * phase) / 44100);
+        out[out_frames * 2 + 1] = xa_filter_gain(cur_r + ((next_r - cur_r) * phase) / 44100);
         out_frames++;
 
         phase += sample_rate;
