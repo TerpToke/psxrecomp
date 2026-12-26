@@ -24,6 +24,18 @@ typedef struct PsxPresentationTriangle {
     uint64_t identity;
     uint32_t resource, flags;
     PsxPresentationDrawVertex vertices[3];
+    /* Read only with PSX_PRESENTATION_DEPTH in flags. Such a triangle is hidden
+     * where an earlier opaque one with the flag is nearer; everything else
+     * keeps the order of the list. depth: 1/distance per corner, in (0,1].
+     * depth_pull >= 1 scales it for the test alone, which moves the triangle's
+     * plane parallel to itself toward the camera: a surface that lies in
+     * another one within the producer's precision still covers it when it
+     * comes later. Something see-through belongs after everything behind it, so a
+     * producer may move it down the list. PSX_PRESENTATION_DEPTH_KEEP as well
+     * leaves an invisible copy at its old place: what was nearer there counts
+     * as being as far away as the triangle, so the triangle still covers it.
+     * OpenGL only: other backends ignore the depth and show the copy. */
+    double depth[3], depth_pull;
 } PsxPresentationTriangle;
 
 /* Fixed capacities, allocated once. Clipping one source triangle may create up

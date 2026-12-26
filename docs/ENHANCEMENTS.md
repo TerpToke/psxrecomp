@@ -1383,6 +1383,20 @@ signed) and cuts it at the camera before dividing, with the code native-wide alr
 Tests: `pgxp_test` (averages, stale halves), `native_wide_projection_test` (which polygons
 take the path), `gte_register_access_test` (NCLIP).
 
+### G1.16 — Depth for presentation triangles
+
+A provider's private picture (`presentation_gpu.h`) is painted in list order, like the PS1.
+`PSX_PRESENTATION_DEPTH` on a triangle gives it a depth per corner, so it is hidden where an
+earlier one is nearer. Triangles without the flag keep the list's order. `depth_pull` lets a
+surface lying in another one still cover it, and `PSX_PRESENTATION_DEPTH_KEEP` keeps a shadow
+over the sloped ground it was painted on. Fields: `presentation_draw.h`.
+
+- OpenGL only. Other backends ignore the depth and draw the kept copy, so a title must not set
+  the flags there.
+- Off unless a title sets it; the game's own picture is never touched.
+
+Test: `psx_presentation_gpu_test_versions` (debug builds, needs a GL context).
+
 ## S2 — The enhancement mods become player settings again
 
 S1 is reversed: settings are not mods. Internal resolution, the CRT filter,
