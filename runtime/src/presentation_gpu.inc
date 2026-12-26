@@ -26,6 +26,7 @@ static GLuint s_pgpu_tex_vbo, s_pgpu_geo_vbo, s_pgpu_color, s_pgpu_fbo, s_pgpu_s
 static int s_pgpu_output,s_pgpu_ready,s_pgpu_init_failed;
 static int s_pgpu_scale;
 static GLint s_pgpu_maskset,s_pgpu_semimode,s_pgpu_semipass;
+static GLint s_pgpu_tex_depth,s_pgpu_geo_depth,s_pgpu_geo_inverse;
 static PsxPresentationProvider s_pgpu_provider;
 static void *s_pgpu_provider_user;
 static uint64_t s_pgpu_output_version=1;
@@ -479,6 +480,9 @@ static int pgpu_init(void) {
         s_pgpu_maskset=p_glGetUniformLocation(s_pgpu_tex_prog,"u_maskset");
         s_pgpu_semimode=p_glGetUniformLocation(s_pgpu_tex_prog,"u_semimode");
         s_pgpu_semipass=p_glGetUniformLocation(s_pgpu_tex_prog,"u_semipass");
+        s_pgpu_tex_depth=p_glGetUniformLocation(s_pgpu_tex_prog,"u_own_depth");
+        s_pgpu_geo_depth=p_glGetUniformLocation(s_pgpu_geo_prog,"u_own_depth");
+        s_pgpu_geo_inverse=p_glGetUniformLocation(s_pgpu_geo_prog,"u_inv_depth");
         s_pgpu_ready=1;s_pgpu_init_failed=0;
     }
     const int scale=s_out_scale;
@@ -649,6 +653,8 @@ static int pgpu_validate(const PsxPresentationTriangle *tri,uint32_t count,
             const PsxPresentationDrawVertex *v=&tri[i].vertices[j];
             if(!isfinite(v->x) || !isfinite(v->y) || fabs(v->x)>1e7 || fabs(v->y)>1e7 ||
                 !isfinite(v->reciprocal_z) || v->reciprocal_z<0 || v->reciprocal_z>1e7)return 0;
+            if((tri[i].flags&PSX_PRESENTATION_DEPTH) && !(tri[i].depth[j]>0 && tri[i].depth[j]<=1 &&
+                tri[i].depth_pull>=1 && tri[i].depth_pull<=1e6))return 0;
             for(unsigned k=0;k<2;++k)if(!isfinite(v->uv[k]))return 0;
             for(unsigned k=0;k<4;++k)if(!isfinite(v->color[k]))return 0;
         }
@@ -659,6 +665,7 @@ static void pgpu_program_state(GLuint p) {
     p_glUseProgram(p);pgpu_uniform_f(p,"u_shift",0.5f/s_pgpu_scale-1.0f/64.0f);
     pgpu_uniform_f(p,"u_xoff",0);pgpu_uniform_f(p,"u_xhalf",512);
     pgpu_uniform_f(p,"u_xscale",1);pgpu_uniform_f(p,"u_xcenter",0);pgpu_uniform_f(p,"u_zbias",0);
+    pgpu_uniform_i(p,"u_own_depth",0);
     pgpu_uniform_i(p,"u_bcls",0);pgpu_uniform_i(p,"u_badd",0);
     pgpu_uniform_i(p,"u_dither",s_dither_mode);pgpu_uniform_i(p,"u_accurate",s_accurate_blend);
 }
@@ -675,7 +682,50 @@ static void pgpu_texture_vertices(float *vertices,const PsxPresentationTriangle 
         out[18]=(m->semi<0?0:m->semi+1)+((m->flags&PSX_PRESENTATION_DITHER)?8:0);
         out[19]=(tri->flags&PSX_PRESENTATION_AFFINE_UV)?0:(float)v->reciprocal_z;
         out[20]=(float)m->texture_window;out[26]=m->filter;
+        if(tri->flags&PSX_PRESENTATION_DEPTH) {
+            out[21]=(float)(tri->depth[j]*tri->depth_pull);out[22]=(float)tri->depth[j];
+        }
     }
+}
+/* Whether two triangles cover a common area. Neighbours that share an edge or a
+ * corner do not. */
+static int pgpu_overlap(const PsxPresentationTriangle *a,const PsxPresentationTriangle *b) {
+    const PsxPresentationTriangle *t[2]={a,b};
+    for(unsigned s=0;s<2;++s)for(unsigned i=0;i<3;++i) {
+        const PsxPresentationDrawVertex *p=&t[s]->vertices[i],*q=&t[s]->vertices[(i+1)%3];
+        const double nx=q->y-p->y,ny=p->x-q->x,length=hypot(nx,ny);
+        if(!(length>0))return 0;   /* no area */
+        double low[2],high[2];
+        for(unsigned k=0;k<2;++k) {
+            low[k]=INFINITY;high[k]=-INFINITY;
+            for(unsigned j=0;j<3;++j) {
+                const double d=((t[k]->vertices[j].x-p->x)*nx+(t[k]->vertices[j].y-p->y)*ny)/length;
+                low[k]=fmin(low[k],d);high[k]=fmax(high[k],d);
+            }
+        }
+        if(low[0]>=high[1]-1.0/1024 || low[1]>=high[0]-1.0/1024)return 0;
+    }
+    return 1;
+}
+/* A triangle with depth is drawn twice. The first draw is tested with the pulled
+ * depth and leaves none behind; the second leaves the true one, without colour.
+ * An ordinary depth test cannot read one value and write another. */
+static void pgpu_depth_colour(GLint uniform) {
+    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);
+    p_glUniform1i(uniform,1);
+}
+static void pgpu_depth_store(GLsizei count) {
+    glDisable(GL_BLEND);glDisable(GL_STENCIL_TEST);
+    glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);glDepthMask(GL_TRUE);
+    glDrawArrays(GL_TRIANGLES,0,count);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+}
+static void pgpu_depth_done(GLint uniform) {
+    p_glUniform1i(uniform,0);glDepthMask(GL_FALSE);glDisable(GL_DEPTH_TEST);
+}
+static void pgpu_depth_keep(GLint uniform) {
+    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_GREATER);p_glUniform1i(uniform,2);
+    pgpu_depth_store(3);pgpu_depth_done(uniform);
 }
 static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
     const PsxPresentationMaterial *mat,uint32_t materials,int strict) {
@@ -689,7 +739,9 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
     glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);
     glDisable(0x8DB9);glDisable(0x8C89);glDepthMask(GL_FALSE);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glStencilMask(0xFF);
-    glClearColor(0,0,0,0);glClearStencil(0);glClear(GL_COLOR_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);
+    glClearColor(0,0,0,0);glClearStencil(0);
+    glDepthMask(GL_TRUE);glClearDepth(1.0);
+    glClear(GL_COLOR_BUFFER_BIT|GL_STENCIL_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);glDepthMask(GL_FALSE);
     pgpu_program_state(s_pgpu_geo_prog);pgpu_program_state(s_pgpu_tex_prog);
     pgpu_uniform_i(s_pgpu_tex_prog,"u_vram",0);pgpu_uniform_i(s_pgpu_tex_prog,"u_palette",1);
     pgpu_uniform_i(s_pgpu_tex_prog,"u_hd_texture",2);pgpu_uniform_i(s_pgpu_tex_prog,"u_aniso",1);
@@ -701,19 +753,27 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
         if(m->clip[2]<m->clip[0] || m->clip[3]<m->clip[1])continue;
         glEnable(GL_SCISSOR_TEST);glScissor(m->clip[0]*s_pgpu_scale,m->clip[1]*s_pgpu_scale,
             (m->clip[2]-m->clip[0]+1)*s_pgpu_scale,(m->clip[3]-m->clip[1]+1)*s_pgpu_scale);
+        const int deep=(tri[i].flags&PSX_PRESENTATION_DEPTH)!=0;
+        const int keep=deep && (tri[i].flags&PSX_PRESENTATION_DEPTH_KEEP);
         const int mask=(m->flags&PSX_PRESENTATION_MASK_SET)!=0,check=(m->flags&PSX_PRESENTATION_MASK_CHECK)!=0;
         if(m->flags&PSX_PRESENTATION_TEXTURED) {
             float vertices[128*3*TEXV];uint32_t batch=1;
             pgpu_texture_vertices(vertices,&tri[i],m);
-            if(!needs_stencil && m->semi<0) {
+            if(!needs_stencil && m->semi<0 && !keep) {
                 // Preserve command order. When this entire private image has
                 // no destination-mask reads, opaque STP classes can share one
                 // draw; alpha still comes from the exact shader STP/mask bit.
                 while(batch<128 && i+batch<count) {
                     const PsxPresentationMaterial *next=&mat[tri[i+batch].resource];
+                    if(((tri[i+batch].flags&PSX_PRESENTATION_DEPTH)!=0)!=deep ||
+                        (tri[i+batch].flags&PSX_PRESENTATION_DEPTH_KEEP))break;
                     if(!(next->flags&PSX_PRESENTATION_TEXTURED) || next->semi>=0 ||
                         next->texture_version!=m->texture_version ||
                         ((next->flags^m->flags)&PSX_PRESENTATION_MASK_SET) || memcmp(next->clip,m->clip,sizeof m->clip))break;
+                    // One draw cannot hide one of its triangles behind another.
+                    int covers=0;
+                    for(uint32_t k=0;deep && k<batch && !covers;++k)covers=pgpu_overlap(&tri[i+k],&tri[i+batch]);
+                    if(covers)break;
                     pgpu_texture_vertices(vertices+batch*3*TEXV,&tri[i+batch],next);++batch;
                 }
             }
@@ -724,9 +784,18 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
             p_glActiveTexture(PSXGL_TEXTURE0+1);glBindTexture(GL_TEXTURE_2D,version->tex);
             p_glBindVertexArray(s_pgpu_tex_vao);p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_pgpu_tex_vbo);
             p_glBufferData(PSXGL_ARRAY_BUFFER,batch*3*TEXV*sizeof(float),vertices,PSXGL_STREAM_DRAW);
+            if(keep) {
+                p_glUniform1i(s_pgpu_semipass,0);
+                pgpu_depth_keep(s_pgpu_tex_depth);continue;
+            }
+            if(deep)pgpu_depth_colour(s_pgpu_tex_depth);
             if(!needs_stencil && m->semi<0) {
                 glDisable(GL_BLEND);glDisable(GL_STENCIL_TEST);
                 p_glUniform1i(s_pgpu_semipass,0);glDrawArrays(GL_TRIANGLES,0,(GLsizei)(batch*3));
+                if(deep) {
+                    p_glUniform1i(s_pgpu_tex_depth,2);pgpu_depth_store((GLsizei)(batch*3));
+                    pgpu_depth_done(s_pgpu_tex_depth);
+                }
                 i+=batch-1;continue;
             }
             // Explicit STP classes keep the private stencil exact, including
@@ -736,6 +805,10 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
             if(m->semi<0)glDisable(GL_BLEND);else apply_psx_blend(m->semi);
             mask_stencil_ex(1,check);p_glUniform1i(s_pgpu_semipass,2);
             glDrawArrays(GL_TRIANGLES,0,3);
+            if(deep && m->semi<0) {
+                p_glUniform1i(s_pgpu_semipass,0);p_glUniform1i(s_pgpu_tex_depth,2);pgpu_depth_store(3);
+            }
+            if(deep)pgpu_depth_done(s_pgpu_tex_depth);
         } else {
             float vertices[18];
             for(unsigned j=0;j<3;++j) {
@@ -748,7 +821,20 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
             p_glBindVertexArray(s_pgpu_geo_vao);p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_pgpu_geo_vbo);
             p_glBufferData(PSXGL_ARRAY_BUFFER,sizeof vertices,vertices,PSXGL_STREAM_DRAW);
             if(m->semi<0)glDisable(GL_BLEND);else apply_psx_blend(m->semi);
+            const double *z=tri[i].depth,pull=tri[i].depth_pull;
+            if(keep) {
+                p_glUniform3f(s_pgpu_geo_inverse,(float)z[0],(float)z[1],(float)z[2]);
+                pgpu_depth_keep(s_pgpu_geo_depth);continue;
+            }
+            if(deep) {
+                pgpu_depth_colour(s_pgpu_geo_depth);
+                p_glUniform3f(s_pgpu_geo_inverse,(float)(z[0]*pull),(float)(z[1]*pull),(float)(z[2]*pull));
+            }
             mask_stencil_ex(mask,check);glDrawArrays(GL_TRIANGLES,0,3);
+            if(deep && m->semi<0) {
+                p_glUniform3f(s_pgpu_geo_inverse,(float)z[0],(float)z[1],(float)z[2]);pgpu_depth_store(3);
+            }
+            if(deep)pgpu_depth_done(s_pgpu_geo_depth);
         }
     }
     if(s_pgpu_output_fence && p_glDeleteSync)p_glDeleteSync(s_pgpu_output_fence);
@@ -930,6 +1016,27 @@ int psx_presentation_gpu_test_versions(void) {
         ok=pgpu_render(overlap,4,mixed,2,0) && psx_presentation_gpu_read_rgba(batched,sizeof batched,8,8,48,40) &&
             pgpu_render(overlap,4,mixed,2,1) && psx_presentation_gpu_read_rgba(strict,sizeof strict,8,8,48,40) &&
             !memcmp(batched,strict,sizeof batched);
+    }
+    // Depth: a far triangle that comes later stays hidden, one in the same plane
+    // covers when it is pulled, and a kept place still covers what was nearer.
+    PsxPresentationMaterial plain[2]={{0},{0}};
+    PsxPresentationTriangle deep[3];
+    plain[0].semi=plain[1].semi=-1;
+    plain[0].clip[2]=plain[1].clip[2]=1023;plain[0].clip[3]=plain[1].clip[3]=511;
+    for(unsigned test=0;test<4 && ok;++test) {
+        for(unsigned i=0;i<3;++i) {
+            deep[i]=triangle;deep[i].resource=0;deep[i].flags=PSX_PRESENTATION_AFFINE_UV|PSX_PRESENTATION_DEPTH;
+            deep[i].depth_pull=1;
+            const double z=i==0?100:test==0?200:test==1?100.5:150;
+            for(unsigned j=0;j<3;++j) {
+                deep[i].depth[j]=1/z;
+                for(unsigned k=0;k<3;++k)deep[i].vertices[j].color[k]=i==0?0.0f:1.0f;
+            }
+        }
+        if(test==1)deep[1].depth_pull=1.01;
+        if(test==3)deep[1].flags|=PSX_PRESENTATION_DEPTH_KEEP;
+        ok=psx_presentation_gpu_render(deep,test<2?2:3,plain,2) && psx_presentation_gpu_read_rgba(a,sizeof a,20,20,1,1) &&
+            (test==0 || test==2 ? a[0]<8 : a[0]>240);
     }
     psx_presentation_gpu_release(white);psx_presentation_gpu_release(red);
     gr_vram_write(960,496,original);gr_vram_write(961,496,original_next);flush_cpu_upload();

@@ -41,7 +41,9 @@ typedef struct PsxPresentationObject {
 } PsxPresentationObject;
 enum {
     PSX_PRESENTATION_CUT = 1, PSX_PRESENTATION_NATIVE = 2,
-    PSX_PRESENTATION_AFFINE_UV = 4
+    PSX_PRESENTATION_AFFINE_UV = 4,
+    PSX_PRESENTATION_DEPTH = 8, /* triangles only: see PsxPresentationTriangle */
+    PSX_PRESENTATION_DEPTH_KEEP = 16
 };
 typedef struct PsxPresentationCamera {
     PsxPresentationPose pose; /* camera-to-world; scale must be one */
