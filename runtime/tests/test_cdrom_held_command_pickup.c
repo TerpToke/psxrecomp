@@ -192,6 +192,7 @@ int main(void) {
 }
 
 void spu_cd_audio_reset(void) {}
+uint32_t spu_cd_audio_queued(void) { return 0; }
 void spu_cd_audio_push(const int16_t* stereo, int frames) { (void)stereo; (void)frames; }
 void* iso_open(const char* p) { (void)p; return (void*)1; }
 void iso_close(void* h) { (void)h; }

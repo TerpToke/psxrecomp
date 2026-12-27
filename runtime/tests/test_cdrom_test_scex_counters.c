@@ -13,6 +13,7 @@ void event_ring_record_aux(uint16_t a, uint8_t b, uint32_t c) { (void)a; (void)b
 void audio_trace_event(uint16_t a, uint32_t b, uint32_t c) { (void)a; (void)b; (void)c; }
 uint32_t interrupts_get_cycles_since_vblank(void) { return 0; }
 int dma_cdrom_transfer_active(void) { return 0; }
+uint32_t spu_cd_audio_queued(void) { return 0; }
 void spu_cd_audio_push(const int16_t *a, int b) { (void)a; (void)b; }
 void spu_cd_audio_reset(void) {}
 int psx_netplay_active(void) { return 0; }

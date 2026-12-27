@@ -294,6 +294,8 @@ static uint8_t cd_muted;
 #define XA_SOUND_GROUPS     18
 #define XA_NATIVE_FRAMES    (XA_SOUND_GROUPS * 8 * 28)
 #define XA_MAX_44100_FRAMES 9408
+/* Half the shortest gap between two sectors (294 output frames at 2x). */
+#define XA_BUSY_FRAMES      147u
 
 #define XA_SUBMODE_AUDIO 0x04
 #define XA_SUBMODE_REALTIME 0x40
@@ -1458,6 +1460,16 @@ static int maybe_deliver_xa_audio(const uint8_t* raw_data, int lba,
         xa_stream_channel = channel;
         xa_stream_coding = coding;
         xa_stream_active = 1;
+    } else if (spu_cd_audio_queued() > XA_BUSY_FRAMES) {
+        /* The drive plays one XA sector at a time and has nowhere to keep
+         * another, so a sector that arrives while the last one is still
+         * playing is lost. Discs rely on it: Rugrats - Search for Reptar
+         * writes every sound sector of its story scenes six or seven times
+         * in a row, and only one copy of each is meant to be heard. The
+         * margin lets the next sector of an ordinary interleaved stream
+         * arrive slightly early. */
+        trace_cdrom('a', 1, ((uint32_t)file << 16) | ((uint32_t)channel << 8) | coding, 0);
+        return 1;
     }
 
     int16_t native[XA_NATIVE_FRAMES * 2];

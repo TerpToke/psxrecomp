@@ -152,6 +152,8 @@ int spu_dma_ready(void);
 /* CD-ROM XA/CDDA input path. Samples are stereo 44.1 kHz PCM entering the
  * SPU CD input bus; SPU control bit 0 and CD volume registers gate output. */
 void spu_cd_audio_push(const int16_t* stereo, int frames);
+/* CD input frames still waiting to be played at the current guest position. */
+uint32_t spu_cd_audio_queued(void);
 void spu_cd_audio_reset(void);
 
 /* Get pointer to SPU RAM for direct access (512KB) */
