@@ -113,6 +113,10 @@ typedef struct PSXResidentPack PSXResidentPack;
  * later prepare for the same title and format releases the earlier pack. */
 const PSXResidentPack* psx_resident_prepare(const PSXResidentSpec* spec);
 
+/* 1 while any prepared pack is held: loads are served from memory, so a seek
+ * for data takes no disc time (cdrom_set_loading_mod_query). */
+int psx_resident_any_active(void);
+
 uint32_t psx_resident_file_count(const PSXResidentPack* pack);
 /* Sector-padded effective bytes. `size` receives the file size, `padded` the
  * padded length (both optional). NULL for an invalid index. */
