@@ -33,6 +33,7 @@
 #include "device_trace.h"    /* general two-process device-event cycle ring */
 #include "psx_interpreter.h"
 #include "cdrom.h"
+#include "mod_resident.h"
 #include "turbo_loads_gate.h"
 #include "fntrace.h"
 #include "text_xlate.h"
@@ -1650,6 +1651,7 @@ static int           g_mod_load_release_frames = -1;
 static int           g_mod_unpaced_wait = 0;   /* psx_mod_hold_unpaced_wait */
 static int           g_mod_disc_speed_divisor = -1;
 static int           g_mod_disc_instant_rate = -1;
+static bool          g_mod_loading_service = false;
 
 static int present_vsync_owns_cadence(void);
 static int present_effective_swap_interval(void);
@@ -2035,6 +2037,18 @@ extern "C" int psx_mod_set_load_acceleration(
 extern "C" int psx_mod_hold_unpaced_wait(int active) {
     g_mod_unpaced_wait = active ? 1 : 0;
     return g_mod_unpaced_wait;
+}
+
+extern "C" void psx_mod_declare_loading_service(void) { g_mod_loading_service = true; }
+
+extern "C" int g_turbo_loads_enabled;
+/* Does a mod shorten this session's loads? The BIOS boot is not one of them.
+ * Netplay runs without Fast Loading, and its peers share the plan that decides
+ * the rest. */
+static int loading_mod_active(void) {
+    return fntrace_is_game_started() &&
+           (g_mod_loading_service || psx_resident_any_active() ||
+            (g_turbo_loads_enabled && !psx_netplay_active()));
 }
 
 extern "C" int psx_mod_set_disc_speed(
@@ -22753,6 +22767,7 @@ int main(int argc, char** argv) {
         g_mod_disc_speed_divisor = -1;
         g_mod_disc_instant_rate = -1;
         g_mod_unpaced_wait = 0;
+        g_mod_loading_service = false;
         g_turbo_audio_sink_enabled = g_turbo_audio_sink_config_enabled;
         g_turbo_load_wall_multiplier = 0;
         g_turbo_load_release_frames = TURBO_LOADS_RELEASE_FRAMES;
@@ -23525,6 +23540,7 @@ session_reboot:
         /* Store for post-BIOS application; boot always runs at 1x so the
          * BIOS disc-init sequence sees correct timing. */
         cdrom_set_game_speed(divisor);
+        cdrom_set_loading_mod_query(loading_mod_active);
         if (g_mod_disc_instant_rate > 0)
             cdrom_set_instant_rate(g_mod_disc_instant_rate);
         else if (instant_rate > 0)

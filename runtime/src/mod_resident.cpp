@@ -546,6 +546,11 @@ extern "C" const PSXResidentPack* psx_resident_prepare(const PSXResidentSpec* sp
     return rec.pack.get();
 }
 
+extern "C" int psx_resident_any_active(void) {
+    for (const auto& rec : records()) if (rec.pack) return 1;
+    return 0;
+}
+
 extern "C" uint32_t psx_resident_file_count(const PSXResidentPack* p) {
     return p ? uint32_t(p->files.size()) : 0;
 }
