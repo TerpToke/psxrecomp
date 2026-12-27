@@ -540,6 +540,11 @@ void spu_cd_audio_reset(void) {
     cd_audio_reset_queue();
 }
 
+uint32_t spu_cd_audio_queued(void) {
+    spu_catch_up();
+    return cd_frame_count;
+}
+
 void spu_cd_audio_push(const int16_t* stereo, int frames) {
     spu_catch_up();   /* samples owed so far consume the CD data queued before this push */
     if (!stereo || frames <= 0) return;
